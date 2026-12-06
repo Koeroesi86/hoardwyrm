@@ -130,7 +130,7 @@ Presets (parameter counts are printed by the probe):
 
 ## Repo packing
 
-`scripts/data-pack.py run` groups the deduplicated files by repository and orders each repository: sources after the files they import, each test right after the source it exercises, unpaired tests last (rules per language in `scripts/packing.py`; regex-based, best effort). Output: `data/packed/<language>/pack-*.parquet`, one row per repository with ordered `paths`, `kinds`, `contents`. Path markers, FIM and tokenizing come in the next stage. Details: `docs/data-pack.md`.
+`scripts/data-pack.py run` groups the deduplicated files by repository and orders each repository: sources after the files they import, each test right after the source it exercises, unpaired tests last (rules per language in `scripts/packing.py`; regex-based, best effort). Output: `data/packed/<language>/pack-*.parquet`, one row per repository with ordered `paths`, `kinds`, `contents`. Path markers, FIM and tokenizing come in the next stage. Measured on all four languages: 26.5M files in 2.8M repositories. Details: `docs/data-pack.md`.
 
 ## Data filtering
 

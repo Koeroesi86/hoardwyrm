@@ -1,0 +1,4 @@
+torch>=2.6
+bitsandbytes>=0.45
+tokenizers
+huggingface_hub

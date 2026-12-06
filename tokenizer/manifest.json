@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-06",
+  "vocabSize": 32768,
+  "specialTokens": [
+    "<|endoftext|>",
+    "<|pad|>",
+    "<|fim_prefix|>",
+    "<|fim_middle|>",
+    "<|fim_suffix|>",
+    "<|lang:typescript|>",
+    "<|lang:python|>",
+    "<|lang:rust|>",
+    "<|lang:go|>",
+    "<|lang:reserved0|>",
+    "<|lang:reserved1|>",
+    "<|lang:reserved2|>",
+    "<|lang:reserved3|>",
+    "<|lang:reserved4|>",
+    "<|lang:reserved5|>",
+    "<|lang:reserved6|>",
+    "<|lang:reserved7|>",
+    "<|lang:reserved8|>",
+    "<|lang:reserved9|>",
+    "<|lang:reserved10|>",
+    "<|lang:reserved11|>",
+    "<|lang:reserved12|>",
+    "<|lang:reserved13|>",
+    "<|lang:reserved14|>",
+    "<|lang:reserved15|>",
+    "<|lang:reserved16|>",
+    "<|lang:reserved17|>",
+    "<|lang:reserved18|>",
+    "<|lang:reserved19|>",
+    "<|lang:reserved20|>",
+    "<|lang:reserved21|>",
+    "<|lang:reserved22|>",
+    "<|lang:reserved23|>",
+    "<|lang:reserved24|>",
+    "<|lang:reserved25|>",
+    "<|lang:reserved26|>",
+    "<|lang:reserved27|>",
+    "<|lang:reserved28|>",
+    "<|lang:reserved29|>",
+    "<|lang:reserved30|>",
+    "<|lang:reserved31|>"
+  ],
+  "reservedLanguageSlots": 32,
+  "maxMbPerLanguage": 150,
+  "source": "bigcode/the-stack-dedup, after scripts/data-filter.py and scripts/data-dedup.py (data/deduped)",
+  "allowedLicenses": [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unlicense",
+    "Zlib"
+  ],
+  "sampling": "train split, 24 seeded random shards per language, evenly spaced rows, files over 200000 bytes skipped",
+  "evalSplit": "repository hash, 1 in 20 repositories (scripts/filters.py)",
+  "corpus": {
+    "typescript": {
+      "files": 64095,
+      "bytes": 150865739
+    },
+    "python": {
+      "files": 33904,
+      "bytes": 150987558
+    },
+    "rust": {
+      "files": 23912,
+      "bytes": 131706977
+    },
+    "go": {
+      "files": 44920,
+      "bytes": 150939257
+    }
+  }
+}

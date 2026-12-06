@@ -1,0 +1,18 @@
+# User service: trains only while the laptop is idle. Install: see README.md (Background training).
+[Unit]
+Description=Hoardwyrm training while the laptop is idle
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Development/hoardwyrm
+ExecStart=%h/Development/hoardwyrm/scripts/idle-runner.sh
+# the runner sends SIGTERM to the trainer and waits up to STOP_TIMEOUT for the checkpoint; leave systemd more time than that
+TimeoutStopSec=240
+KillMode=mixed
+# the runner exits 0 only when training has finished
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=default.target

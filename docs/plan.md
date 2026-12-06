@@ -1,0 +1,255 @@
+# Hoardwyrm plan
+
+Goal: a small long-context (64k-128k) coding model trained from scratch on one 8 GB GPU, MIT-licensed, in two families:
+a dense per-language model and a larger mixture (shared core + one language expert resident at a time).
+Languages: TypeScript, Python, Rust, Go. Numbers below are estimates unless marked measured.
+
+Legend: **[you]** needs your action, **[me]** I can do it, **Done when** is the exit check.
+
+## Status
+
+| step | state |
+|---|---|
+| 0 Probe | done (measured; `docs/probe-results.md`). README checkbox is still open, tick it. |
+| 1 Tokenizer | done (`docs/tokenizer.md`) |
+| 2 Data pipeline | next, blocked on Hugging Face access |
+| 3-7 | not started |
+
+## Step 2: Data pipeline (source: `bigcode/the-stack-dedup`)
+
+Prerequisite **[you]**: HF token, accept the dataset terms, `hf auth login`. Check free disk: raw parquet is about 57 GB, plus about 30 GB for tokenized shards.
+
+1. **Download** (done, script tested): `scripts/data-download.py` fetches only the four language folders (293 files, 57.33 GB) to `data/raw-stack/`, resumable, SHA-256 checked, default limit 2 MB/s (about 8 h for everything; raise with `--limit-mb-per-s`). Run it in the background [you start it, me the script].
+2. **Filter** (done, tested on one Rust shard): `scripts/data-filter.py run`, details and measured drop shares in `docs/data-filter.md`. Run `data-filter.py benchmarks` once first [you run it, or me].
+3. **Dedup** (done: `scripts/data-dedup.py`, see `docs/data-dedup.md`; the benchmark-repository drop is applied there. Still open: a prompt-text leakage check and a final 13-gram contamination check against the finished data, see `docs/data-filter.md`) [me]: the dataset is already near-deduplicated, so add only exact hash dedup across languages plus MinHash on the final sample if cheap. Hold out eval files by repo (hash of repo name), not by file, so no repo straddles train and eval.
+4. **Repo grouping and packing** [me]: group files by repo, order by dependency (imports first) or by path as a fallback, join with file-path markers into long documents. Output two sets: short docs (4k-32k) and long repo-level docs (up to 128k).
+5. **FIM transform** [me]: apply with probability 0.5 at document level, PSM format with the tokenizer's FIM tokens, split at random character or line spans.
+6. **Tokenize and shard** [me]: tokenize with `tokenizer/tokenizer.json`, prefix each document with its `<|lang:NAME|>` tag, write uint16 binary shards (vocab fits 16 bits) with an index, plus a manifest of token counts per language and set.
+7. **Balance** [me]: the core mix is about equal tokens per language, so down-sample Python; keep per-language full sets for specialization.
+
+Done when: `data/shards/<lang>/{train,eval}-*.bin` exist, token counts per language are in the manifest, a loader streams random 128k windows, and a decode spot-check shows correct tags and FIM structure.
+Risk: the corpus is from about 2022. Rust may give only about 3B tokens; plan on repeating epochs for Rust.
+
+## Step 3: Training script
+
+Prerequisite: step 2 loader (can start in parallel using the 10k-file sample).
+
+1. Port the probe model into `scripts/model.py` (config, blocks, experts) and a trainer in `scripts/train.py` [me].
+2. Resumable checkpoints (model, optimizer, step, data position, RNG), saved every N minutes, keep last 3 [me].
+3. Curriculum: 4k, then 32k, then 128k, with the RoPE base schedule and global-layer count from the config [me].
+4. LR schedule (warmup, cosine or WSD), grad clipping, `--freeze-core`, expert selection by language tag [me].
+5. Logging: loss, tokens/s, VRAM, loss by position bucket, GPU temperature [me].
+6. Thermal safety: log clocks and temperature, sleep between steps above a threshold (for example 80 C), since the laptop GPU may throttle [me].
+7. Follow the idle-runner contract (README, Background training): checkpoint and exit 75 on SIGTERM, exit 0 only when finished, resume from the latest checkpoint [me].
+8. Pick `GPU_CLOCK_LIMIT`: measure speed and temperature at 3 or 4 caps with the probe, then set it in `.env` [you, sudoers rule and the value; me, the measurements].
+9. Verify the lock-screen idle detection while actually locked, and install the service [you start it, me the check].
+
+Done when: a 5-minute run on the sample data trains, is killed, resumes with an identical loss curve, and matches the probe's memory numbers; the idle runner starts and stops it on lock/unlock.
+
+## Step 4: Core pretraining
+
+1. Choose size: `base` (~98M) or `large` (~169M) [you], decide after a short scaling test on `base` [me].
+2. Smoke run: 50M tokens at 4k, check loss falls and no NaNs [me].
+3. Main run in stages: mostly 4k, then 32k, then short 128k extension. Measured throughput gives the real hours; the probe estimate is 71-81 h per 1B tokens at 128k, so keep 128k to a small token share [me].
+4. Evaluate checkpoints during the run (step 5 harness) [me].
+
+Done when: core checkpoint at 128k context with held-out perplexity per language recorded, and a retrieval check passes at 32k and 128k.
+Open: total GPU time budget [you]. Three to four days of continuous running is realistic; please state what you can spend.
+
+## Step 5: Evaluation harness (build early, alongside step 3)
+
+1. Per-language held-out perplexity, by position bucket [me].
+2. HumanEval-style and MultiPL-E pass@1 for Python, TypeScript, Rust, Go, with a sandboxed executor [me]. Small models score low; use it for comparison, not as an absolute.
+3. Repo-level completion (RepoBench / CrossCodeEval style) and FIM exact-match [me].
+4. Synthetic long-context retrieval (needle in a haystack at 8k, 32k, 128k) to choose the global-layer count (4 vs 6) [me].
+5. Results table in `docs/eval-results.md` [me].
+
+Done when: one command evaluates any checkpoint and writes a table.
+
+## Step 6: Specialization
+
+1. Dense per-area models (S): continue from the core on one area (a language, or a group from the design rule), trim vocabulary to the ids that area needs [me]. An S model is a dense expert for one area.
+2. Mixture: train one expert at a time with `--freeze-core`; the other experts stay on disk [me].
+3. Compare dense per-area (S) vs expert (L) vs core only, per area, on step 5 metrics. This is the decision point for whether the mixture is worth it [me].
+4. Optional: learned router via Branch-Train-Mix, only if static routing by language tag falls short [me].
+
+Done when: a comparison table exists and the recommended variant per area is chosen.
+
+## Step 7: Inference and export
+
+1. Loader that runs a language model or core plus one expert in under 8 GB at 128k [me].
+2. Decide on a llama.cpp-compatible variant (full attention, no custom hybrid) versus keeping custom code only [you].
+3. Model card, MIT `LICENSE` with holder filled in, `NOTICE` with data provenance and license counts [you fill the holder, me the rest].
+
+Done when: someone can load a checkpoint and complete code at 128k on an 8 GB GPU from the README alone.
+
+## Post-training options (after step 7, not committed)
+
+The plan above produces a pretrained base model: next-token prediction on code plus fill-in-the-middle. It completes and infills code and uses long context for repo-level completion. It does not follow instructions, explain, or reason step by step. At 98M-169M parameters and an estimated 20-40B training tokens, reasoning will be weak even with extra training; this is an expectation, not a measurement.
+
+Options, cheapest first. Decide only after the eval harness (step 5) has measured the base model.
+
+1. **Instruction tuning**: short supervised stage on instruction/answer pairs. Data must pass the MIT policy (check the license of every source and of any model that generated it).
+2. **Reasoning traces**: fine-tune on solutions with a `<think>` span before the code. Traces from another model are only usable if that model's terms allow training on its output. Unchecked, so do not use until verified.
+3. **Execution-style data**: code paired with its run-time output, to teach tracing "what does this print". Can reuse the filtered Stack data if the code is sandboxed and run, which needs its own safety review.
+4. **RL on unit tests (pass/fail reward)**: needs the eval harness first. Long rollouts are hard on 8GB VRAM, so measure memory with a probe before adopting.
+
+## Optimizations and improvements (not committed)
+
+Ideas only. None is measured, and each needs a probe run (memory, throughput) or an eval before it is adopted, per the project rules.
+
+Training efficiency:
+- **Packing with document masking**: pack short files into each sequence and mask attention across files. Avoids padding waste; fits the planned repo packing.
+- **Curriculum by length**: most tokens at 4k-64k, 128k last (already the recipe). A progressive RoPE-base or window schedule is a variation to test.
+- **Optimizer and schedule**: try Muon or schedule-free variants and a warmup-stable-decay learning-rate schedule (easier to resume and extend than cosine). Tune weight decay.
+- **Data ordering by quality**: put higher-quality files (stars, tests present, docstrings) in the last 10-20% of training.
+- **Loss masking**: skip or downweight redaction placeholders, boilerplate and license headers.
+- **FP8 or low-bit optimizer states**: may free memory on the RTX 4070; adopt only after a probe shows stable training.
+
+Model and architecture:
+- **Multi-token prediction**: auxiliary loss on the next 2-4 tokens. May improve code quality and enables speculative drafting.
+- **Distillation from L to S**: train the dense per-language models against the L model's outputs. Same project, so no new licensing question.
+- **Weight averaging**: average the last N checkpoints (EMA or SWA). Cheap.
+- Embedding tying and vocab trimming are already planned for the per-language variants.
+
+Inference and shipping:
+- **Quantization**: int8 or 4-bit weights, and a quantized KV cache for 128k context (the main memory cost at long context). Measure quality loss per language.
+- **Speculative decoding**: small draft model or multi-token heads.
+- **Prefix caching**: reuse the KV cache for repo context that does not change between requests.
+- **Export**: GGUF or ONNX for common local tools.
+
+Data quality:
+- **Quality scoring**: small classifier or perplexity filter to drop low-value files.
+- **Near-deduplication**: the next pipeline stage; catches cross-language and boilerplate copies the Stack's own dedup leaves.
+- **Synthetic data**: docstring and bug pairs (see Understanding and review).
+
+Quality without more size (added later; same caveat, none measured):
+- **Quality scoring and repeats**: score files (tests present, docstrings, stars, parses or compiles) and put the best in the final 10-20% of training. Consider 2-4 passes over the best data instead of one pass over weaker data.
+- **Mixture tuning with proxy runs**: train several tiny models (a few hundred million tokens) with different language and file-type ratios and pick the mix by eval, not by guess. Needs the eval harness first.
+- **Dependency-ordered repo packing**: order files in a repo by imports so definitions come before uses, and put each source file next to its tests. Targets repo-level and long-context completion, the project goal.
+- **FIM tuning**: test fill-in-the-middle rates and formats (prefix-suffix-middle versus suffix-prefix-middle) on the eval.
+- **Self-training with verification**: after the first model exists, generate solutions, keep only those that compile and pass tests, and retrain on them. Labels are verified and the data is the project's own output, so licensing is simple.
+- **Depth versus width**: small models often do better deeper and thinner at the same parameter count. Probe a sweep of layers and hidden size under the 8GB limit.
+- **Stability tweaks**: QK-norm, z-loss on output logits, tied embeddings. Near-zero cost; help stable training at higher learning rates.
+- **Layer reuse (looping)**: run some layers twice for more compute without more parameters. Costs time and activation memory, so treat it as an experiment against the memory limit.
+
+Order: eval harness first (it gates everything), then proxy runs for data mixture and FIM rates. Quality scoring and dependency-ordered packing are pipeline work that can start now. Architecture changes come after, since each needs a memory probe.
+
+Known gaps and process (same caveat, none measured):
+- **Tokenizer recheck**: the filter rules moved to `scripts/filters.py` and the kept files were verified identical, but the tokenizer was not retrained. Its eval split is by file hash while the pipeline splits by repo, so some tokenizer-training files may sit in the new eval set. Retrain or recheck before token counts are used for planning. Go had the weakest bytes per token.
+- **Frozen core (open issue in `CLAUDE.md`)**: phase B cannot improve attention or embeddings. Small options: unfreeze only the final norms, or low-rank adapters on attention per expert (a few million parameters each). Needs a memory probe and an eval.
+- **Resume-exactness test**: train N steps, kill and resume, compare the loss with an uninterrupted run. Catches silent resume bugs before days of training are lost.
+- **Throughput**: profile the real bottleneck (data loading, `torch.compile`, fused kernels, CUDA graphs, activation-offload cost). Find the clock cap with the best tokens per watt-hour once the trainer exists.
+- **Long-context eval and data**: needle-style retrieval at depth and loss by position for code; build long sequences from whole repos in dependency order, not concatenated unrelated files; test RoPE scaling (YaRN-style) for a late jump from 64k to 128k against training there directly. The choice of 4-6 global layers depends on this eval.
+- **Data extras**: a small share of permissively licensed technical prose (docs) only if the license check passes; broader decontamination (more benchmarks, near-duplicates of eval items); notebooks, issues and commit text only after a license check.
+- **Process**: log each run to JSONL with config, data version and git state; keep the synthetic redaction and leakage checks as a pipeline test file.
+
+Do first: the tokenizer recheck, the resume-exactness test, and the adapter idea for the frozen core. They are small and each prevents an expensive problem later.
+
+Suggested start: packing with document masking, a warmup-stable-decay schedule, weight averaging, and multi-token prediction. They are cheap and mostly independent, and each can be checked with a short run against a baseline. Distillation and quantization come after the first model exists.
+
+## Understanding and review (not committed)
+
+Ways to improve code understanding ("what does this function do", "does it fit the goal") beyond more pretraining data. All are design judgements, not measurements, and a 100-170M model will stay limited at judging fit. Nothing here is adopted until the eval harness (step 5) can measure it.
+
+Training additions (cheapest first):
+1. **Docstring and function pairs**: the filtered Stack already holds functions with docstrings and comments. Train code to summary and summary to code. Labels are free and carry the same license as the rest of the data.
+2. **Synthetic bug pairs**: mutate clean functions automatically (flip a comparison, drop a bounds check, swap arguments) and train the model to pick the correct version or point at the changed line. Labels are exact and license-clean. Real vulnerability-fixing commits from permissive repos are the realistic version.
+3. **Execution-style data**: run small functions in a sandbox and train on inputs and outputs. Teaches tracing. Needs a sandbox safety review first.
+4. **Judge head**: a small classifier on the core that scores whether code matches a description or test. It ranks candidates and does not write them. Trained on the pairs above.
+5. **Review as an instruction task**: diff in, comments out. Needs instruction data, so it belongs to the post-training options.
+
+Inference-time additions (no change to the model):
+- **Sample N, keep what passes**: generate several completions, run tests or the compiler, keep the passing ones. Expected to give a larger gain for small models than most training tricks (unmeasured here). Costs time, not VRAM.
+- **Compiler, type-checker, linter in the loop**: reject completions that fail, or feed the error back.
+- **Retrieval**: add relevant repo files to the long context.
+- **Grammar-constrained decoding**: avoids syntax errors.
+
+Order of expected value: tests and compiler feedback at inference, then docstring pairs and bug pairs. A real "think, then judge" step needs more scale or distilled traces, whose licensing is unchecked.
+
+How to measure (step 5): pass@1 with and without sample-and-test, a held-out bug-detection set per language (leakage-filtered), a docstring-to-code and code-to-summary check, and a completion regression check so nothing gets worse.
+
+## Non-language experts (architect, product, security; not committed)
+
+Experts are routed by a tag, and the tokenizer has 12 spare tags, so a non-language expert needs a new tag, data and an expert, not a new code path. Only one expert is resident at a time, so it costs disk space, not VRAM. This is a design judgement, not a measurement.
+
+Why it is harder than a language expert:
+- **Data**: architecture and product material (design docs, ADRs, RFCs, PRDs, issue discussions) is small next to code, and much of it is under non-MIT-compatible or private terms. Every source needs a license check.
+- **Task**: it means writing and discussing design, which is prose and reasoning. A 169M code-trained core with a frozen core in phase B is weak at that, so output would likely be plausible but shallow.
+- **Routing**: a language is known from the file extension; "architecture" or "product" is a task the user or a tool must choose per request.
+
+Plan:
+1. Finish the language experts first.
+2. After the eval harness exists, trial one `docs` tag trained on Markdown already in the filtered Stack data (READMEs, `docs/`, ADR folders). It reuses the pipeline and the license filter. Measure whether it helps at all (per-tag perplexity, and whether code completion does not get worse).
+3. A real architect or product expert is a later step, probably with a larger model, and probably as instruction tuning (see post-training options above).
+
+### Security expert
+
+Scope is defensive: spotting vulnerable code, suggesting fixes, secure-by-default completions, reviewing a diff for common weakness classes. Not exploit generation.
+
+- **Data**: permissive-licensed sources only, same policy as everything else. Candidates to check, none verified yet: advisory text and CWE descriptions (check each source's terms), vulnerability-fixing commits from permissive repos (the before/after pair is the useful signal), and lint or static-analysis rule documentation. Exploit code and malware samples are excluded from the training set.
+- **Why it is more tractable than architect or product**: the task is closer to code (find the bug, write the fix), so a code-trained core suffers less from being frozen. It is still limited by the 169M core, and a small model will miss many real vulnerabilities and produce false alarms; expect it to assist a review, not replace one.
+- **Routing**: same problem as the others, it is a task and not a file property. A `security` tag the user or tool sets for review requests.
+- **Measure first**: build a held-out set of vulnerable and fixed snippets per language (leakage-filtered like the benchmarks) and report detection and false-positive rates, plus whether normal completion gets worse. Adopt only if it beats the base model on that set.
+- **Order**: after the `docs` trial. If it works, it can be per-language in effect, because the vulnerable patterns differ by language (Rust memory safety versus TypeScript injection and prototype pollution, for example).
+
+### Testing (no separate expert planned)
+
+Tests are code in the same languages and are already in the filtered data, so each language expert learns its own testing idioms. A separate QA expert would add training time, an eval set and a routing decision for little expected gain. This is a design judgement, not a measurement.
+
+Do this instead:
+- **Repo packing (step 2)**: place a source file next to its test file (`foo.rs` with `tests/foo.rs`, `foo.ts` with `foo.test.ts`), so the model learns to write tests for code in its context.
+- **FIM variant**: a share of infills where the middle is a test body. Reuses the existing FIM transform.
+- **Eval (step 5)**: test-generation task. Give a function, ask for a test, run it, count how many pass and how many fail on a seeded bug.
+
+Revisit only if that eval shows test writing is clearly worse than general completion. Then trial a `testing` tag like the `docs` one and keep it only if completion does not get worse.
+
+## Design rule: group languages, widen experts, do not multiply them
+
+Design judgement, not a measurement. It follows the recorded decision that exactly one expert is resident at a time.
+
+- **One expert per language or per group of related languages.** Tags stay per language (the model still knows what it writes); a routing map sends each tag to its expert (for example `typescript`, `javascript`, `html`, `css` to `web`). This is config, not code.
+- **Suggested groups**: web (TypeScript, JavaScript, HTML, CSS, JSX/TSX, templates), JVM (Java, Kotlin), C family (C, C++), shell and DevOps, config and data. Python, Rust and Go stay alone. With these the first set is 8 experts, which matches the starting cap.
+- **Check for dilution**: a group that is too broad makes each language worse. Compare per-language perplexity of the group expert against a single-language expert before keeping a group.
+- **Balance group training data** so the largest language does not dominate phase B.
+- **Variants are named by area, for both families**: `hoardwyrm-<s|l>-<area>`, where the area is the group name when a group exists (`web`, `jvm`, `c-family`, `shell-devops`, `config-data`) and the language name otherwise (`python`, `rust`, `go`). A grouped language has no variant of its own: TypeScript is served by `hoardwyrm-s-web` or `hoardwyrm-l-web`.
+- **S follows the same groups as L**, so the S model is a dense expert for one area. It trains on all the group's languages (balanced as for L), its vocabulary is trimmed to the ids the whole group needs (larger than the single-language counts in `docs/tokenizer.md`, which are about 22k), and the S-versus-L comparison in step 6 is made per area.
+- **Same dilution check for S**: if adding a group language hurts the main language, split the group. Compare the S group model against a single-language S model on per-language perplexity.
+- **Do not plan several experts per language.** Problems: something must choose between them (a hand rule is brittle; a learned router conflicts with one-resident), each expert sees a thinner slice of data, training time and evals grow per expert, and the frozen core bounds all of them anyway.
+- **If one language needs more capacity, widen its expert** (larger expert FFN) instead of adding a second. Test that before anything else.
+- **Narrow specializations** (for example React) are later fine-tunes of a variant, not extra resident experts.
+- **Revisit only with an eval** that shows a clear gain, and solve routing first.
+
+## Further expert candidates (not committed)
+
+Organised by the design rule above: one expert per language or group, tags per language, a tag-to-expert routing map. A candidate makes sense when its text is a distinct distribution with plenty of permissive data. Tasks that a pipeline change or an eval can cover do not need an expert. This is a design judgement, not a measurement. The tokenizer has 12 spare tags, and the number of experts, not tags, is the limit; adding one means data and config, not new code.
+
+Proposed first set (8 experts, the starting cap):
+
+| Expert | Tags (languages) | Notes |
+|---|---|---|
+| python | python | alone, large |
+| rust | rust | alone |
+| go | go | alone |
+| web | typescript, javascript, html, css, jsx/tsx, templates | TypeScript is the first language; check dilution |
+| jvm | java, kotlin | add scala only if wanted |
+| c-family | c, c++ | one expert, not two |
+| shell-devops | bash, dockerfile, makefile, CI workflow YAML | repetitive across repos |
+| config-data | yaml, json, toml, terraform, kubernetes and helm, sql | sql may move to its own expert if it dilutes; generated and vendored files must be filtered |
+
+Later, language-only candidates (add only as a group member or alone, by what the user writes): C#, Swift, PHP, Ruby. Niche languages (Haskell, OCaml, Elixir) are skipped unless the user uses them, since the data is thin.
+
+Not language experts, handled elsewhere in this plan: docs (trial first, see above), architect, product, security, testing (no expert planned). Diffs and commit messages are a format, which a diff or FIM transform in the pipeline may cover without an expert; commit data needs a license check.
+
+Suggested order after the first four languages (TypeScript inside web, Python, Rust, Go): shell-devops, config-data, jvm, c-family. Before building any expert: check its data size and license (as done for Stack v1), build the tag-to-expert map, and measure peak memory with a probe for the larger expert set.
+
+## Decisions needed from you
+
+1. HF token and terms (blocks step 2).
+2. GPU time budget and model size (step 4).
+3. Copyright holder name for `LICENSE`.
+4. Whether a standard-architecture export is required (step 7).
+
+## Ordering
+
+2 and 5 can start together. 3 follows 2's loader. 4 needs 2, 3 and a first version of 5. 6 needs 4. 7 can be prototyped once a core checkpoint exists.

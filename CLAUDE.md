@@ -1,0 +1,71 @@
+# CLAUDE.md
+
+## Project
+
+Hoardwyrm: train a small long-context coding model from scratch on one 8GB GPU (RTX 4070
+Laptop), then derive per-language specialized versions. Read `README.md` for the
+architecture, roadmap, and open decisions. Keep the roadmap checkboxes current as work lands.
+
+**Primary goal:** a coding model with specialized versions per programming language, each kept small and optimized.
+**Context target:** 64k-128k tokens, via hybrid sliding-window/global attention.
+
+## Hard constraints
+
+- Everything must fit and run on 8GB VRAM. Any new component needs a probe run showing peak memory before it is adopted.
+- Never materialise `seqLen x seqLen` tensors or full-vocab logits over a long sequence. Use FlexAttention/FlashAttention and chunked loss.
+- Training runs take days on a throttling laptop GPU: every training script must checkpoint regularly and resume exactly (optimizer, data position, RNG).
+- Don't claim a number (memory, throughput, quality) that wasn't measured. Say "estimate" for anything not measured.
+
+## Current state
+
+- Done: probe validated on the GPU; base preset (98M) fits 128k at 6.4 GiB reserved with a bf16 residual stream (see `docs/probe-results.md`), README, this file.
+- Probe also supports a language-expert mixture (`--experts N --expert-ffn M --resident-experts K --freeze-core --ffn-hidden W`); systems cost measured, quality untested. DECISION: the bigger model is the expert mixture with exactly one expert resident at a time; the small model stays dense per-language. Do not design for several experts resident together. Scale by adding or widening experts, not the resident core.
+- 128k fits comfortably for the `large` mixture after fused bf16 RMSNorm+RoPE and `--offload-activations`: 4.84 GiB reserved training everything, 4.09 training one expert (docs/probe-results.md run 8). Global layers cost compute not memory (3: 71 h per 1B tokens at 128k, 4: 81, 6: 110, 12: 189; run 9). Default stays 4-6 global layers pending a long-context eval. Tokenizer done (`tokenizer/`, `docs/tokenizer.md`; languages TypeScript, Python, Rust, Go, 12 spare language tags). Next: roadmap step 2 (data pipeline; full plan in `docs/plan.md`); source recommendation in `docs/data-sources.md` (Stack v1 dedup, needs the user's Hugging Face token and terms acceptance).
+
+## Decision: training recipe for the mixture
+
+- Resident core: `large` preset (169M), 12 layers, 3 global. Experts: 8 max to start (one per language or per group of related languages, tags map to experts; see `docs/plan.md` design rule), expert ffn 1408, shared ffn 1408, `--offload-activations` at long context.
+- Phase A, core pretraining: shared core plus experts trained jointly on all languages (full-train memory is 4.84 GiB reserved at 128k). Keep most tokens at 4k-64k, which fits comfortably. The 128k stage fits (4.84 GiB reserved with offload and fused norm/RoPE).
+- Phase B, expert training: one language at a time with the core frozen (`--freeze-core`, 6.5 GiB reserved at 128k). Only one expert is resident; others live on disk.
+- Open issue: a frozen core means experts cannot improve attention or embeddings, so core quality bounds every specialist.
+
+## Code style (from the user's global guidelines, applied to Python)
+
+- No nesting in conditions and loops: early return, extract helper functions. A `try/except` goes in its own function.
+- Open-closed: extend through config/registries (e.g. `PRESETS`) instead of editing branches.
+- Chain native methods and comprehensions. Avoid single-use variables unless they add meaning (fallbacks, conditional values).
+- Naming: files kebab-case (`memory-probe.py`), variables/functions/methods camelCase, classes PascalCase. Library-mandated names (`forward`, `__init__`, torch kwargs, argparse `dest` defaults) are exempt. CLI flags are kebab-case with an explicit camelCase `dest`.
+- Prefer the standard library over new dependencies when equivalent.
+- After any refactor or dependency swap, verify no behaviour was lost (memory techniques included: checkpointing, chunked MLP, chunked loss must stay in place).
+- Type-hint public functions. Avoid `Any` and casts.
+
+## Working conventions
+
+- Scripts live in `scripts/`; shared model/data code goes in a package once there is more than one consumer (don't create it prematurely).
+- Measured results go in `docs/` (one markdown file per experiment: command, hardware state, table, conclusion). Raw JSON stays in `results/` (git-ignored).
+- Data, checkpoints, and `.venv` are git-ignored. Never commit weights or datasets.
+- The project is MIT-licensed: train only on files whose every detected license is in `ALLOWED_LICENSES` (`scripts/filters.py`). Never use unofficial mirrors that bypass a dataset's terms. Pipeline code must apply this filter and log what it dropped.
+- Dataset licensing matters: record the source, version, license filter, and opt-out handling for every dataset used. Do not publish weights trained on data whose terms are unchecked.
+- Per-language work must stay parameterised by language name. Adding a language should mean adding config/data, not new code paths.
+
+## Task backlog (in order)
+
+1. Run `python scripts/memory-probe.py`; fix any script issues; record results.
+2. If 128k does not fit: try `--preset small`, fewer layers, CPU offload of checkpoints, or fewer global layers; re-measure.
+3. (done) Tokenizer: `scripts/tokenizer.py train|report`.
+4. Data pipeline: filter, dedup, shard by language, repo packing, FIM.
+5. Training script with curriculum and resume; smoke-test on a tiny dataset.
+6. Eval harness (per-language perplexity first, then pass@1 and long-context tests).
+7. Specialization script: continued pretraining per language plus vocab trimming.
+
+## Open questions to ask the user before deciding
+
+- Which languages come first, and the order.
+- Whether shipping weights is a goal (affects dataset licensing strictness).
+- Acceptable training time budget per model (the core is roughly days).
+
+- Training runs in the background through `scripts/idle-runner.sh` (README: Background training). The trainer must checkpoint and exit 75 on SIGTERM, exit 0 only when finished, and resume from the latest checkpoint. The clock cap comes from `scripts/gpu-power.sh` (copied from the tunelle project); `.env` holds `GPU_CLOCK_LIMIT`, never commit it.
+- Model names: Hoardwyrm-S (dense per area), Hoardwyrm-L (mixture); variants as `hoardwyrm-<s|l>-<area>`, where area is the group name when a group exists (`web`, `jvm`, ...) and the language name otherwise (see the `docs/plan.md` design rule). The project folder is `~/Development/hoardwyrm`.
+- Data download: `scripts/data-download.py` (2 MB/s default limit, resumable, writes `data/raw-stack/` and its manifest). Raw Stack data and the manifest are git-ignored under `data/`.
+- Data pipeline so far: `scripts/data-filter.py` (`data/filtered/`) then `scripts/data-dedup.py` (`data/deduped/`, the input for packing and tokenizing). Docs: `docs/data-filter.md`, `docs/data-dedup.md`.
+- Shared data rules (license allowlist, quality, redaction, leakage) live in `scripts/filters.py`; `scripts/data-filter.py` imports it, and `scripts/tokenizer.py` imports the license list for its manifest. The tokenizer trains on `data/deduped` and no longer filters files itself, so changing a filter rule means re-running the filter and dedup stages, then retraining the tokenizer if token statistics matter.

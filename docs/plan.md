@@ -12,7 +12,7 @@ Legend: **[you]** needs your action, **[me]** I can do it, **Done when** is the 
 |---|---|
 | 0 Probe | done (measured; `docs/probe-results.md`). README checkbox is still open, tick it. |
 | 1 Tokenizer | done (`docs/tokenizer.md`) |
-| 2 Data pipeline | next, blocked on Hugging Face access |
+| 2 Data pipeline | filter, exact dedup, repo packing done; tokenize and shard running (`docs/data-pack.md`); extra sources and quality filtering to settle before training (item 8) |
 | 3-7 | not started |
 
 ## Step 2: Data pipeline (source: `bigcode/the-stack-dedup`)
@@ -26,6 +26,7 @@ Prerequisite **[you]**: HF token, accept the dataset terms, `hf auth login`. Che
 5. **FIM transform** [me]: apply with probability 0.5 at document level, PSM format with the tokenizer's FIM tokens, split at random character or line spans.
 6. **Tokenize and shard** [me]: tokenize with `tokenizer/tokenizer.json`, prefix each document with its `<|lang:NAME|>` tag, write uint16 binary shards (vocab fits 16 bits) with an index, plus a manifest of token counts per language and set.
 7. **Balance** [me]: the core mix is about equal tokens per language, so down-sample Python; keep per-language full sets for specialization.
+8. **Extra sources and quality** [me, you decide]: before core training starts, settle further sources (official docs first) and the model-rated quality filter, see `docs/data-sources.md` ("Further sources") and the "Model-rated data quality" section. Needs the per-language perplexity part of the eval harness (step 5) first, so each source or filter is judged by a measurement. The data is then rebuilt through the same filter, dedup, pack and tokenize stages.
 
 Done when: `data/shards/<lang>/{train,eval}-*.bin` exist, token counts per language are in the manifest, a loader streams random 128k windows, and a decode spot-check shows correct tags and FIM structure.
 Risk: the corpus is from about 2022. Rust may give only about 3B tokens; plan on repeating epochs for Rust.

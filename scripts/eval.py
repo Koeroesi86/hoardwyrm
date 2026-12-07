@@ -4,8 +4,8 @@
   python scripts/eval.py --checkpoint checkpoints/step-1000.pt
   python scripts/eval.py --untrained --preset small --windows 4     # smoke test: loss should be near ln(vocabSize), about 10.4
 
-A checkpoint is a torch.save dict: "config" (asdict of ModelConfig), "model" (state dict) and, for a mixture, optionally
-"expertByLanguage" ({language: resident expert index}). The windows are the same on every run, so numbers are comparable
+Reads the checkpoints of scripts/train.py: "config" (asdict of ModelConfig), "model" (state dict) and, for a mixture,
+"experts" ({index: expert state dict}) with "expertByLanguage" ({language: index}). The windows are the same on every run, so numbers are comparable
 as long as the shards, --seq-len and --windows are unchanged.
 """
 
@@ -23,36 +23,40 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from hoardwyrm.experts import loadExpertState, loadWeights
 from hoardwyrm.loader import LanguageStream, evalWindows
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def loadModel(args: argparse.Namespace) -> tuple[Model, dict[str, int]]:
+def loadModel(args: argparse.Namespace) -> tuple[Model, dict]:
+    """The model and the checkpoint it came from (empty for random weights)."""
     if args.untrained:
         torch.manual_seed(0)
         return Model(ModelConfig(**PRESETS[args.preset], checkpointing=False)), {}
     saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     model = Model(replace(ModelConfig(**saved["config"]), checkpointing=False, offloadActivations=False))
-    model.load_state_dict(saved["model"])
-    return model, saved.get("expertByLanguage", {})
+    loadWeights(model, saved)
+    return model, saved
 
 
 @torch.no_grad()
-def meanLoss(model: Model, windows: list[np.ndarray], masks: dict, expert: int, device: torch.device) -> float:
+def meanLoss(model: Model, windows: list[np.ndarray], masks: dict, device: torch.device) -> float:
     """Mean cross-entropy in nats per token; every window has the same length, so a plain mean is exact."""
     with torch.autocast(device.type, dtype=torch.bfloat16):
         losses = [
-            model(tokens[:, :-1], tokens[:, 1:], masks, expert).item()
+            model(tokens[:, :-1], tokens[:, 1:], masks).item()
             for tokens in (torch.from_numpy(window)[None].to(device) for window in windows)
         ]
     return sum(losses) / len(losses)
 
 
-def evaluate(model: Model, experts: dict[str, int], language: str, masks: dict, args: argparse.Namespace, device: torch.device) -> dict:
+def evaluate(model: Model, saved: dict, language: str, masks: dict, args: argparse.Namespace, device: torch.device) -> dict:
     stream = LanguageStream(args.data / language, "eval", args.seqLen)
-    loss = meanLoss(model, evalWindows(stream, args.windows), masks, experts.get(language, 0), device)
+    if saved.get("experts"):
+        loadExpertState(model, saved["experts"][saved["expertByLanguage"][language]])
+    loss = meanLoss(model, evalWindows(stream, args.windows), masks, device)
     return {"loss": loss, "perplexity": math.exp(loss), "tokens": args.windows * args.seqLen}
 
 
@@ -77,10 +81,10 @@ def main() -> None:
     if args.seqLen % 128:
         raise SystemExit("--seq-len must be a multiple of 128 (FlexAttention block size)")
     device = torch.device("cuda")
-    model, experts = loadModel(args)
+    model, saved = loadModel(args)
     model.to(device).eval()
     masks = buildMasks(args.seqLen, model.cfg.window, device)
-    results = {language: evaluate(model, experts, language, masks, args, device) for language in args.languages}
+    results = {language: evaluate(model, saved, language, masks, args, device) for language in args.languages}
     print(f"{'language':<12}{'tokens':>12}{'loss':>9}{'perplexity':>13}")
     for language, entry in results.items():
         print(f"{language:<12}{entry['tokens']:>12,}{entry['loss']:>9.3f}{entry['perplexity']:>13.2f}")

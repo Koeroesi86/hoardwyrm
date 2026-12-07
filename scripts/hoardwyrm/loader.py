@@ -67,9 +67,14 @@ class TrainSampler:
         self.streams = {name: LanguageStream(root / name, "train", seqLen, minDocTokens) for name in self.languages}
         self.seed = seed
 
-    def sample(self, step: int, row: int = 0) -> tuple[str, np.ndarray]:
+    def languageAt(self, block: int) -> str:
+        """One language for a whole block of steps (a mixture holds one expert on the GPU at a time)."""
+        rng = np.random.default_rng([self.seed, block, 7919, 1])
+        return self.languages[int(rng.choice(len(self.languages), p=self.probabilities))]
+
+    def sample(self, step: int, row: int = 0, language: str | None = None) -> tuple[str, np.ndarray]:
         rng = np.random.default_rng([self.seed, step, row])
-        language = self.languages[int(rng.choice(len(self.languages), p=self.probabilities))]
+        language = language or self.languages[int(rng.choice(len(self.languages), p=self.probabilities))]
         stream = self.streams[language]
         return language, stream.window(int(rng.integers(0, stream.size)), rng)
 

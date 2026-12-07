@@ -157,6 +157,16 @@ The model lives in `scripts/hoardwyrm/model.py`, the shard loader in `scripts/ho
 
 Smoke test on random weights (2026-12-07, small preset, 4 windows of 4096 per language): loss 10.47-10.53, against ln(32768) = 10.40.
 
+## Training
+
+`scripts/train.py` trains the dense model or the mixture, with the 4k -> 32k -> 128k curriculum and exact resume. Details, measurements and what is still untested: `docs/training.md`.
+
+```bash
+.venv/bin/python scripts/train.py --name s-core --preset small --resume             # dense
+.venv/bin/python scripts/train.py --name l-core --preset large --mixture --resume   # mixture core
+.venv/bin/python tests/resume-check.py                                             # stopped and resumed runs must match
+```
+
 ## Background training (idle-only, capped GPU clock)
 
 Training is meant to run for weeks on the laptop without getting in the way. Three pieces, all in this repo:
@@ -171,11 +181,11 @@ Training is meant to run for weeks on the laptop without getting in the way. Thr
 
 **Idle modes.** KDE Wayland here does not support `GetSessionIdleTime`, so the default `IDLE_MODE=locked` counts the machine as idle while the **screen is locked** (the `org.freedesktop.ScreenSaver` D-Bus interface, tested). `logind` uses the logind IdleHint (not verified to change on KDE), `command` runs your own `IDLE_COMMAND` (exit 0 = idle, for example a script reading input-device activity, which needs the `input` group), and `always` ignores activity.
 
-**Trainer contract** (the training script in roadmap step 3 must follow it): on SIGTERM finish the current step, write a checkpoint, and exit with a non-zero code (75); exit 0 only when training is finished, which stops the runner. On start, resume from the latest checkpoint.
+**Trainer contract** (`scripts/train.py` follows it): on SIGTERM finish the current step, write a checkpoint, and exit with a non-zero code (75); exit 0 only when training is finished, which stops the runner. On start, resume from the latest checkpoint.
 
 ### Setup
 
-1. `cp .env.example .env`, then set `GPU_CLOCK_LIMIT` (MHz; the GPU maximum is 3105) and `TRAIN_COMMAND` (for example `.venv/bin/python scripts/train.py --resume`, once the script exists). Leave `GPU_POWER_LIMIT` empty. `.env` is git-ignored.
+1. `cp .env.example .env`, then set `GPU_CLOCK_LIMIT` (MHz; the GPU maximum is 3105) and `TRAIN_COMMAND` (for example `.venv/bin/python scripts/train.py --name s-core --preset small --resume`). Leave `GPU_POWER_LIMIT` empty. `.env` is git-ignored.
 2. Allow the clock commands without a password, because the service has no terminal (`sudo visudo -f /etc/sudoers.d/nvidia-clock`; check the path with `command -v nvidia-smi`; replace `youruser`):
 
    ```
@@ -197,7 +207,7 @@ Training is meant to run for weeks on the laptop without getting in the way. Thr
    The unit assumes the repo is at `~/Development/hoardwyrm`; edit the paths if you move it. To keep it running while you are logged out of the session, `loginctl enable-linger $USER` (not needed for the lock-screen mode, which needs a session).
 5. Check without starting anything: `scripts/idle-runner.sh status`.
 
-Tested here with a dummy trainer: it started after the idle period, received SIGTERM on activity, "checkpointed", and left no stray processes. The real trainer, the sudoers rule and the lock-screen detection while locked have not been tested.
+Tested here with a dummy trainer: it started after the idle period, received SIGTERM on activity, "checkpointed", and left no stray processes. The real trainer under the runner, the sudoers rule and the lock-screen detection while locked have not been tested.
 
 ## License and data policy
 
@@ -212,7 +222,7 @@ Per-step tasks, prerequisites and exit checks: `docs/plan.md`.
 - [x] **0. Probe**: run `scripts/memory-probe.py`, record results in `docs/probe-results.md`, pick the preset and max context.
 - [x] **1. Tokenizer**: 32k byte-level BPE on TypeScript, Python, Rust, Go (`scripts/tokenizer.py`, see `docs/tokenizer.md`). Retrained on the deduplicated data (v2, 32 reserved tags); retrain again before adding languages.
 - [ ] **2. Data pipeline** (filter, exact dedup, repo packing done; tokenize and shard done, `docs/data-tokenize.md`; extra sources and quality filter to settle before training, see `docs/data-sources.md`): language-tagged shards, license filtering, near-dedup, repo-level packing in dependency order, FIM transform, a separate long-document set for the 32k/128k stages.
-- [ ] **3. Training script**: resumable, checkpoints often, curriculum (4k -> 32k -> 128k), RoPE base schedule, logging of loss by position.
+- [ ] **3. Training script** (`scripts/train.py` done: resume, checkpoints, curriculum, loss by position, `docs/training.md`; RoPE base schedule missing).
 - [ ] **4. Core pretraining**: ~3B tokens for ~150M params (about 20 tokens per parameter).
 - [ ] **5. Evaluation harness** (per-language perplexity done, `scripts/eval.py`): per-language perplexity, MultiPL-E / HumanEval-style pass@1, repo-level completion (RepoBench / CrossCodeEval style), synthetic long-context retrieval.
 - [ ] **6. Specialization**: per-language continued pretraining, vocab trimming, compare against the core.

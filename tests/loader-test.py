@@ -58,6 +58,12 @@ class LoaderTest(unittest.TestCase):
         first, second = self.sampler(0), self.sampler(1)
         self.assertTrue(any(not np.array_equal(first.sample(step)[1], second.sample(step)[1]) for step in range(10)))
 
+    def testLanguageBlocksAreFixedAndUsed(self):
+        sampler = self.sampler()
+        self.assertEqual({sampler.languageAt(block) for block in range(50)}, {"go", "rust"})
+        self.assertEqual([sampler.languageAt(block) for block in range(20)], [self.sampler().languageAt(block) for block in range(20)])
+        self.assertEqual(sampler.sample(3, 0, "rust")[0], "rust")
+
     def testMinDocTokensSelectsLongDocuments(self):
         self.assertEqual(LanguageStream(self.root / "go", "train", seqLen=16, minDocTokens=100).size, 200)
 

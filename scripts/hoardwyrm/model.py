@@ -1,6 +1,6 @@
 """The Hoardwyrm architecture: GQA, QK-norm, SwiGLU, hybrid sliding-window / global attention, tied embeddings.
 
-Shared by scripts/memory-probe.py and scripts/eval.py. Memory techniques that must stay: bf16 residual stream, per-layer
+Shared by scripts/memory-probe.py, scripts/train.py and scripts/eval.py. Memory techniques that must stay: bf16 residual stream, per-layer
 gradient checkpointing (optionally offloaded to CPU), chunked MLP, chunked cross-entropy, FlexAttention block masks.
 """
 
@@ -43,6 +43,7 @@ class ModelConfig:
 
 
 PRESETS = {
+    "tiny": {"dModel": 128, "nHeads": 4, "nKvHeads": 2, "ffnHidden": 256, "nLayers": 4},  # smoke tests only
     "small": {"dModel": 512, "nHeads": 8, "nKvHeads": 2, "ffnHidden": 1536},
     "base": {},
     "large": {"dModel": 1024, "nHeads": 16, "nKvHeads": 4, "ffnHidden": 2816},
@@ -223,8 +224,9 @@ class Model(nn.Module):
             x = self.runBlock(block, x, cos, sin, masks, expert)
         hidden = self.norm(x).reshape(-1, cfg.dModel)
         flatTargets = targets.reshape(-1)
-        total = sum(
+        parts = [
             checkpoint(lossChunk, h, self.embed.weight, t, use_reentrant=False)
             for h, t in zip(hidden.split(cfg.lossChunk), flatTargets.split(cfg.lossChunk))
-        )
-        return total / flatTargets.numel()
+        ]
+        self.chunkSums = [part.detach() for part in parts]  # summed loss per lossChunk positions, for logging by position
+        return sum(parts) / flatTargets.numel()

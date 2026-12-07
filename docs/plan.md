@@ -148,6 +148,17 @@ Do first: the tokenizer recheck, the resume-exactness test, and the adapter idea
 
 Suggested start: packing with document masking, a warmup-stable-decay schedule, weight averaging, and multi-token prediction. They are cheap and mostly independent, and each can be checked with a short run against a baseline. Distillation and quantization come after the first model exists.
 
+## Model-rated data quality (later stage, after the eval harness; not committed)
+
+Idea: use a language model to rate a sample of the training files, then apply the ratings to everything with a cheap classifier. Judgement, not measured.
+
+- **Method** (as in FineWeb-Edu): a model rates 5k-20k sampled files on a short rubric (correct, readable, has tests or docs, not boilerplate); a small classifier (fastText or a linear model over tokenizer n-grams) is trained on those labels; the classifier scores all files on CPU; keep or weight the top share.
+- **Token cost** is the sample only: about 1-2k tokens per file, so roughly 10-20M tokens for 10k files. Rating all 26.5M files would be on the order of 100B tokens, which is not worth it (estimate).
+- **Which model**: a local open-weight model (for example Hermes or Qwen) keeps the licensing clean and costs nothing per token, but the GPU is busy training, so it would run on CPU or between training runs (speed not measured). A hosted model gives better labels, but most providers' terms forbid using outputs to train a competing model, and filter labels are a gray area: check the terms before using one, since the weights may be published.
+- **Dataset discovery**: a model may suggest candidates and summarise dataset cards. License decisions stay with the rule-based `ALLOWED_LICENSES` allowlist plus a human check, and every dataset keeps its recorded source, version and filter.
+- **Gate**: needs the eval harness first (step 5). Order: harness, small labelled sample, classifier, then a short A/B run on filtered against unfiltered data. Without per-language perplexity and pass@1 there is no way to tell whether the filter helped or removed useful data.
+- Overlaps with the quality-scoring item under Optimizations and improvements; this is the concrete plan for it.
+
 ## Understanding and review (not committed)
 
 Ways to improve code understanding ("what does this function do", "does it fit the goal") beyond more pretraining data. All are design judgements, not measurements, and a 100-170M model will stay limited at judging fit. Nothing here is adopted until the eval harness (step 5) can measure it.

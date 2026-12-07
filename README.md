@@ -221,7 +221,7 @@ Per-step tasks, prerequisites and exit checks: `docs/plan.md`.
 
 - [x] **0. Probe**: run `scripts/memory-probe.py`, record results in `docs/probe-results.md`, pick the preset and max context.
 - [x] **1. Tokenizer**: 32k byte-level BPE on TypeScript, Python, Rust, Go (`scripts/tokenizer.py`, see `docs/tokenizer.md`). Retrained on the deduplicated data (v2, 32 reserved tags); retrain again before adding languages.
-- [ ] **2. Data pipeline** (filter, exact dedup, repo packing done; tokenize and shard done, `docs/data-tokenize.md`; extra sources and quality filter to settle before training, see `docs/data-sources.md`): language-tagged shards, license filtering, near-dedup, repo-level packing in dependency order, FIM transform, a separate long-document set for the 32k/128k stages.
+- [ ] **2. Data pipeline** (filter, exact dedup, repo packing done; tokenize and shard done, `docs/data-tokenize.md`; extra sources and quality filter to settle before training, see `docs/data-sources.md`): language-tagged shards, license filtering, near-dedup (measured, not needed), repo-level packing in dependency order, FIM transform, a separate long-document set for the 32k/128k stages.
 - [ ] **3. Training script** (`scripts/train.py` done: resume, checkpoints, curriculum, loss by position, `docs/training.md`; RoPE base schedule missing).
 - [ ] **4. Core pretraining**: ~3B tokens for ~150M params (about 20 tokens per parameter).
 - [ ] **5. Evaluation harness** (per-language perplexity done, `scripts/eval.py`): per-language perplexity, MultiPL-E / HumanEval-style pass@1, repo-level completion (RepoBench / CrossCodeEval style), synthetic long-context retrieval.

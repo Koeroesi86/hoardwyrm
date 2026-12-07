@@ -165,7 +165,7 @@ Idea: use a language model to rate a sample of the training files, then apply th
 Judgement, not measured. Each item is judged by the per-language perplexity eval (step 5), which comes first. Overlaps with the "Model-rated data quality" section and item 8 of step 2.
 
 Cheap, before training:
-1. **Near-duplicate removal (MinHash).** Exact-hash dedup is done; near-dedup was skipped because the Stack is already near-deduplicated. Vendored libraries and lightly edited forks may still repeat across repositories. First measure the near-duplicate share on a sample; if it is high, this is the best single data fix.
+1. **Near-duplicate removal (MinHash).** Exact-hash dedup is done; near-dedup was skipped because the Stack is already near-deduplicated. Vendored libraries and lightly edited forks may still repeat across repositories. Measured 2026-12-07: under 0.4% of the text in every language, so not worth doing (`docs/data-dedup.md`).
 2. **Anneal on the best data.** Put the highest-quality files (starred repositories, files with tests, official docs) in the last 10-20% of training, with a decaying learning rate.
 3. **Per-file quality score from existing signals.** Stars, test presence, resolved import link and file length are already in the packed data. A cheap score without a model can set sampling weights.
 4. **Contamination checks.** The prompt-text check and the final 13-gram check against the finished data are still open (`docs/data-filter.md`). Benchmark results are not trustworthy without them.

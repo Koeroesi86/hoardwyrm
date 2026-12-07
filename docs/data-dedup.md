@@ -8,7 +8,7 @@
 2. `duplicate`: files with the same `contentHash` are reduced to one, across all languages and shards. The first file in (language, shard, row) order is kept.
 3. `duplicate-of-eval`: an eval copy always wins. A train file whose hash also appears in eval is dropped, so no file is in both splits.
 
-Not done: near-duplicates (MinHash). The Stack is already near-deduplicated, and the measured exact-duplicate rate below is tiny, so MinHash is only worth adding if a sample check finds many near-copies. `contentHash` is 64-bit, so a false match is possible but expected on the order of 1e-5 files over the whole dataset (estimate).
+Not done: near-duplicate removal. Measured and too small to be worth it (see "Near-duplicates" below). `contentHash` is 64-bit, so a false match is possible but expected on the order of 1e-5 files over the whole dataset (estimate).
 
 ## Measured (all four languages, one run, about 2 minutes with 6 workers)
 
@@ -38,3 +38,27 @@ Dropped: 147 files in total: `benchmark-repo` 89, `duplicate` 37, `duplicate-of-
 ```
 
 Resumable per shard (existing outputs are skipped). After changing the input, delete `data/deduped` to redo it. `data/deduped` is 28 GB and `data/filtered` is 28 GB; `data/filtered` can be deleted once nothing needs it, but it is the only copy with the filter stats beside it, so keep it until the packing stage works.
+
+## Near-duplicates (measured 2026-12-07)
+
+```
+.venv/bin/python scripts/data-neardup.py
+```
+
+All of `data/deduped`, about 1 file in 20 picked by its smallest 5-word shingle, overlap threshold 0.8 (MinHash estimate),
+4 workers, 29.8 min on the laptop CPU.
+
+| Language | Files picked | Redundant files | Redundant text | Eval files with a train near-copy |
+|---|---|---|---|---|
+| typescript | 426,305 | 0.17% | 0.12% | 0.35% |
+| python | 589,582 | 0.37% | 0.28% | 0.63% |
+| rust | 64,116 | 0.21% | 0.18% | 0.28% |
+| go | 219,978 | 0.17% | 0.14% | 0.20% |
+
+About 90% of the redundant files come from another repository (forks, tutorials, scaffolding). The method misses pairs
+that do not share their smallest shingle, so the shares read slightly low.
+
+Conclusion: do not remove near-duplicates. It would take out under 0.4% of the text and need the later stages re-run.
+
+Seen on the way, not checked: the largest TypeScript cluster is `videos/<id>/*.ts` files, possibly video segment files
+that share the extension.

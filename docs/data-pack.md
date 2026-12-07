@@ -15,12 +15,12 @@ Output: `data/packed/<language>/pack-*.parquet`, one row per repository (`langua
 
 | Language | Repos | Files | Test files | Files with a resolved link | Repos cut | Files cut | Size on disk |
 |---|---|---|---|---|---|---|---|
-| Go | 405,719 | 4,040,052 | 782,093 | 2,413,091 | 196 | 76,316 | 3.2 GB |
-| Python | 1,619,751 | 11,974,234 | 1,533,966 | 6,325,612 | 825 | 158,980 | 13 GB |
-| Rust | 140,830 | 1,235,338 | 88,489 | 700,466 | 176 | 23,337 | 1.4 GB |
-| TypeScript | 618,253 | 9,289,415 | 774,572 | 6,767,564 | 390 | 143,650 | 4.8 GB |
+| Go | 405,725 | 4,040,657 | 782,094 | 2,413,088 | 196 | 76,314 | 3.2 GB |
+| Python | 1,619,741 | 11,974,827 | 1,533,916 | 6,325,586 | 825 | 158,980 | 13 GB |
+| Rust | 140,841 | 1,236,470 | 88,488 | 700,464 | 176 | 23,337 | 1.5 GB |
+| TypeScript | 615,101 | 9,265,107 | 774,559 | 6,767,558 | 375 | 136,779 | 4.8 GB |
 
-Accounting holds for every language: files kept + files cut + duplicate paths (4, 88, 16, 70) = input files. Go took 80 seconds with 4 workers; the whole run was a few minutes with 6.
+Accounting holds for every language: files kept + files cut + duplicate paths (4, 88, 16, 70) = input files. These counts are from the 2026-12-07 rebuild. In the first run, Go took 80 seconds with 4 workers and the whole run was a few minutes with 6.
 
 "Link" means the file imports a repository file, is imported by one, or is a test paired with a source. It is not a measure of correctness.
 

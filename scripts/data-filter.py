@@ -7,7 +7,7 @@
     python scripts/data-filter.py report                # totals per language and drop reason
 
 Per file, in this order: metadata filters (license allowlist, line lengths, alphanumeric share, vendor/minified paths), content filters
-(tiny, huge, binary, generated, private keys), benchmark leakage (HumanEval, MBPP and their MultiPL-E / EvalPlus translations), then
+(tiny, huge, binary, generated, private keys, Git LFS pointers, XML in `.ts`), benchmark leakage (HumanEval, MBPP and their MultiPL-E / EvalPlus translations), then
 secret and e-mail redaction. Survivors get a train/eval split by repository hash. Exact and near duplicates are NOT removed here;
 that is the next stage (the output carries `contentHash` for it).
 
@@ -114,7 +114,7 @@ def auditRecord(row: dict, reason: str, matches: list[tuple[str, int, int]]) -> 
 
 def judge(row: dict, stats: Counter, audit: list[dict]) -> str | None:
     """Drop reason for a row, or None. Counts drops and benchmark hits in stats and records benchmark drops in audit."""
-    reason = dropReason(row) or contentDropReason(row["content"], row["size"])
+    reason = dropReason(row) or contentDropReason(row["content"], row["size"], row["max_stars_repo_path"])
     if reason == "benchmark-repo":
         audit.append(auditRecord(row, reason, []))
     if reason:

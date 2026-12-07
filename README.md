@@ -126,7 +126,18 @@ Presets (parameter counts are printed by the probe):
 
 ## Data deduplication
 
-`scripts/data-dedup.py run` drops files of benchmark repositories, removes exact duplicates across all languages (an eval copy always wins over train copies), and writes `data/deduped/`. All four languages: 26,941,647 files in, 26,941,500 out (102 GB of text), about 2 minutes. Details: `docs/data-dedup.md`.
+`scripts/data-dedup.py run` drops files of benchmark repositories, Git LFS pointers and XML in `.ts` files, removes exact duplicates across all languages (an eval copy always wins over train copies), and writes `data/deduped/`. All four languages with the documentation sources: 26,944,680 files in, 26,912,649 out, about 3.5 minutes at a 40% CPU cap. Details: `docs/data-dedup.md`.
+
+Official documentation for the four languages is a second source (`scripts/data-docs.py`, sources and licenses in `docs/data-sources.md`, attribution in `docs/attribution.md`). To rebuild from the filtered shards with it keeping the old outputs:
+
+```bash
+python3 -I scripts/data-docs.py fetch
+.venv/bin/python -I scripts/data-docs.py import
+for stage in deduped packed shards; do mv data/$stage data/$stage-v1; done
+.venv/bin/python scripts/data-dedup.py run
+.venv/bin/python scripts/data-pack.py run
+.venv/bin/python scripts/data-tokenize.py run
+```
 
 ## Repo packing
 

@@ -44,7 +44,7 @@ architecture, roadmap, and open decisions. Keep the roadmap checkboxes current a
 - Scripts live in `scripts/`; shared model/data code goes in a package once there is more than one consumer (don't create it prematurely).
 - Measured results go in `docs/` (one markdown file per experiment: command, hardware state, table, conclusion). Raw JSON stays in `results/` (git-ignored).
 - Data, checkpoints, and `.venv` are git-ignored. Never commit weights or datasets.
-- The project is MIT-licensed: train only on files whose every detected license is in `ALLOWED_LICENSES` (`scripts/filters.py`). Never use unofficial mirrors that bypass a dataset's terms. Pipeline code must apply this filter and log what it dropped.
+- The project is MIT-licensed: train only on files whose every detected license is in `ALLOWED_LICENSES` (`scripts/filters.py`). Never use unofficial mirrors that bypass a dataset's terms. Pipeline code must apply this filter and log what it dropped. One exception: the official documentation sources in `scripts/data-docs.py` use `DOC_LICENSES` (adds CC BY, PSF 2.0, public domain), with attribution in `docs/attribution.md`.
 - Dataset licensing matters: record the source, version, license filter, and opt-out handling for every dataset used. Do not publish weights trained on data whose terms are unchecked.
 - Per-language work must stay parameterised by language name. Adding a language should mean adding config/data, not new code paths.
 
@@ -70,4 +70,5 @@ architecture, roadmap, and open decisions. Keep the roadmap checkboxes current a
 - Trainer: `scripts/train.py` (`docs/training.md`); expert swapping is in `scripts/hoardwyrm/experts.py`. Run `tests/resume-check.py` after changing the trainer, model or loader. Keep the `torch._dynamo.reset()` at each stage start: without it resume was not exact.
 - Data download: `scripts/data-download.py` (2 MB/s default limit, resumable, writes `data/raw-stack/` and its manifest). Raw Stack data and the manifest are git-ignored under `data/`.
 - Data pipeline so far: `scripts/data-filter.py` (`data/filtered/`) then `scripts/data-dedup.py` (`data/deduped/`, the input for packing and tokenizing). Docs: `docs/data-filter.md`, `docs/data-dedup.md`.
+- Official documentation: `scripts/data-docs.py fetch|check|import|attribution` writes `data/filtered/<language>/docs.parquet` (train only). Run `tests/filters-test.py` after changing the filters or the importer.
 - Shared data rules (license allowlist, quality, redaction, leakage) live in `scripts/filters.py`; `scripts/data-filter.py` imports it, and `scripts/tokenizer.py` imports the license list for its manifest. The tokenizer trains on `data/deduped` and no longer filters files itself, so changing a filter rule means re-running the filter and dedup stages, then retraining the tokenizer if token statistics matter.

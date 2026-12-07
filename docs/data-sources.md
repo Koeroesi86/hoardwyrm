@@ -92,6 +92,30 @@ Checked on 2026-12-07 by web search restricted to the official sites and reposit
 - Go Code Review Comments exists as `CodeReviewComments.md` in the Go wiki repository, which has no license file. It is served under go.dev, so the same site-wide notice presumably applies; that is an inference, not a stated license. Use only with that caveat.
 - Tour of Go: `golang/tour` has only the BSD-3-Clause `LICENSE` and no Creative Commons text, so lessons are under BSD-3-Clause (attribution of the notice required).
 
+## Added: official documentation (2026-12-07)
+
+`scripts/data-docs.py` (`fetch`, `check`, `import`, `attribution`) clones the official repositories into `data/docs-raw/` and writes
+`data/filtered/<language>/docs.parquet`, which the dedup stage then treats like the Stack.
+
+- **Source and version:** the repositories and commits in [attribution.md](attribution.md). An existing clone is not updated; delete it to take a newer commit.
+- **License filter:** `DOC_LICENSES` (`scripts/filters.py`) is the Stack allowlist plus CC BY 3.0, CC BY 4.0, PSF 2.0 and public domain. The wider set applies to these sources only. A source fails if its license files are missing. PEPs are checked per file: public domain or CC0 wording, and no Open Publication License.
+- **Opt-out:** these are projects' own published documentation under open licenses, so there is no opt-out list. To remove a source, delete its entry in `SOURCES` and rebuild.
+- **Other filters:** content rules, benchmark leakage and redaction apply. Line-length and alphanumeric rules do not. All rows are train, so the eval stays code only.
+- **Left out:** the Go wiki (license only inferred), MDN, textbooks and TheAlgorithms (not official documentation).
+- **Correction:** the Tour of Go lessons are no longer in `golang/tour`; they are in `golang/website` (`_content/tour`), so the site's terms apply, not only BSD-3-Clause.
+
+Measured with `check`:
+
+| language | sources | characters | share of the deduplicated code (by size) |
+|---|---|---|---|
+| Python | docs.python.org sources, PEPs, Google style guide | 23.2 M | 0.04% |
+| Rust | book (707 includes inlined), by example, reference, API guidelines, RFCs, Rustonomicon | 12.7 M | 0.17% |
+| Go | go.dev docs, reference, blog and tour, Go by Example, Google style guide | 6.4 M | 0.04% |
+| TypeScript | handbook, Google style guide | 2.1 M | 0.01% |
+
+Dropped: 34 PEPs for license wording, 81 near-empty pages, 1 generated page, 1 page with a private key block.
+This is very little text. With uniform sampling it is unlikely to change the model measurably (judgement, not tested); giving documentation a higher sampling weight would be a separate change in the loader.
+
 ## Still not verified
 
 - Whether the Go wiki is covered by the site-wide CC BY notice (inferred only).

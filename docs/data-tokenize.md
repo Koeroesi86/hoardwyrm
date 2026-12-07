@@ -1,6 +1,6 @@
 # Tokenizing into shards
 
-Command: `scripts/data-tokenize.py run --workers 1`, then `report`. Input `data/packed`, output `data/shards` (55 GB), tokenizer `tokenizer/tokenizer.json`. Finished 2026-12-07.
+Command: `scripts/data-tokenize.py run --workers 1`, then `report`. Input `data/packed`, output `data/shards` (55 GB), tokenizer `tokenizer/tokenizer.json`. Finished 2026-12-07, rebuilt the same day with the official docs and the non-code rules (`data-dedup.md`).
 
 ## Format
 
@@ -14,11 +14,11 @@ Command: `scripts/data-tokenize.py run --workers 1`, then `report`. Input `data/
 
 | language | train tokens | eval tokens | train docs | eval docs | FIM files | truncated files | broken specials |
 |---|---|---|---|---|---|---|---|
-| go | 4,676,407,831 | 238,559,895 | 392,460 | 20,667 | 1,922,085 | 598 | 28 |
-| python | 15,114,181,242 | 784,019,420 | 1,559,219 | 81,698 | 5,691,161 | 1,727 | 4,179 |
-| rust | 1,955,150,956 | 101,850,958 | 137,064 | 7,194 | 586,793 | 386 | 33 |
-| typescript | 5,951,535,778 | 326,829,652 | 595,931 | 31,390 | 4,403,347 | 664 | 53 |
-| **total** | 27,697,275,807 | 1,451,259,925 | 2,684,674 | 140,949 | 12,603,386 | 3,375 | 4,293 |
+| go | 4,678,389,530 | 238,559,683 | 392,480 | 20,666 | 1,922,403 | 598 | 28 |
+| python | 15,120,167,819 | 784,008,711 | 1,559,250 | 81,696 | 5,691,519 | 1,727 | 4,179 |
+| rust | 1,958,692,761 | 101,850,958 | 137,097 | 7,194 | 587,361 | 386 | 33 |
+| typescript | 5,893,346,068 | 324,464,296 | 592,747 | 31,237 | 4,391,328 | 638 | 53 |
+| **total** | 27,650,596,178 | 1,448,883,648 | 2,681,574 | 140,793 | 12,592,611 | 3,349 | 4,293 |
 
 ## Notes
 

@@ -60,5 +60,20 @@ that do not share their smallest shingle, so the shares read slightly low.
 
 Conclusion: do not remove near-duplicates. It would take out under 0.4% of the text and need the later stages re-run.
 
-Seen on the way, not checked: the largest TypeScript cluster is `videos/<id>/*.ts` files, possibly video segment files
-that share the extension.
+## Non-code in the TypeScript data (checked 2026-12-07)
+
+The largest TypeScript near-duplicate cluster led to a scan of all 9,433,135 deduplicated TypeScript files (23.6e9
+characters). `.ts` is also used by other formats.
+
+| Found by | Files | Share of files | Share of characters | What they are |
+|---|---|---|---|---|
+| content starts with `<?xml`, `<!DOCTYPE` or `<TS` | 8,547 | 0.091% | 0.97% | the examples shown are Qt translation files |
+| path `videos/.../<number>.ts` | 22,493 | 0.238% | 0.013% | the examples shown are Git LFS pointers to video segments |
+| control bytes | 1,195 | 0.013% | 0.043% | the examples shown are ordinary source files |
+| U+FFFD | 526 | 0.006% | 0.055% | the examples shown are ordinary source files |
+
+Both are now filter rules (`NON_CODE_RULES` in `scripts/filters.py`), applied by the dedup stage and by future filter runs.
+The first version of the XML rule covered only `.ts`; 3,309 `.tsx` files were XML too (the examples shown are Tiled map tilesets), so it covers both.
+
+Rebuild of 2026-12-07 (with the documentation sources): 26,944,680 files in, 26,912,649 out. Dropped: 23,175 Git LFS pointers,
+8,709 XML files, 89 from benchmark repositories, 58 exact duplicates (21 of them train copies of eval files).

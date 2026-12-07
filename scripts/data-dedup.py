@@ -8,7 +8,8 @@
 Rules, in this order:
   1. benchmark-repo: files of repositories on BENCHMARK_REPOS (scripts/filters.py) are dropped. The filter stage got this rule later than
      the first runs, so it is applied here to the existing output.
-  2. duplicate: files with an identical `contentHash` are reduced to one, across all languages and shards. An eval copy always wins
+  2. git-lfs-pointer, xml-in-ts: files that are not source text (NON_CODE_RULES in scripts/filters.py), applied here for the same reason.
+  3. duplicate: files with an identical `contentHash` are reduced to one, across all languages and shards. An eval copy always wins
      over train copies, so no file in the eval split also sits in train (`duplicate-of-eval` counts the train copies dropped that way).
      Otherwise the first file in (language, shard, row) order is kept.
 Near-duplicates are not removed: the Stack is already near-deduplicated. Check a sample before adding MinHash.
@@ -34,12 +35,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from filters import BENCHMARK_REPOS
+from filters import BENCHMARK_REPOS, NON_CODE_HEAD_CHARS, NON_CODE_RULES, nonCodeReason
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "data" / "filtered"
 OUT = ROOT / "data" / "deduped"
-KEY_COLUMNS = ["contentHash", "split", "repo"]
+KEY_COLUMNS = ["contentHash", "split", "repo", "path", "content"]
+BLOCK_REASONS = ["", "benchmark-repo", *NON_CODE_RULES]  # a row's block code indexes this list; 0 means not blocked
 LANGUAGES = ["typescript", "python", "rust", "go"]
 
 
@@ -51,7 +53,7 @@ class Keys:
     rowCounts: list[int]
     hashes: np.ndarray
     isTrain: np.ndarray
-    blocked: np.ndarray
+    blocked: np.ndarray  # index into BLOCK_REASONS
 
 
 def listShards() -> list[Path]:
@@ -62,8 +64,15 @@ def shardKeys(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     table = pq.read_table(path, columns=KEY_COLUMNS)
     hashes = np.array([int(value, 16) for value in table["contentHash"].to_pylist()], dtype=np.uint64)
     isTrain = pc.equal(table["split"], "train").to_numpy(zero_copy_only=False)
-    blocked = pc.is_in(pc.utf8_lower(table["repo"]), pa.array(sorted(BENCHMARK_REPOS))).to_numpy(zero_copy_only=False)
-    return hashes, isTrain, blocked
+    return hashes, isTrain, blockCodes(table)
+
+
+def blockCodes(table: pa.Table) -> np.ndarray:
+    """Why each row is blocked, as an index into BLOCK_REASONS; the benchmark rule wins over the content rules."""
+    benchmark = pc.is_in(pc.utf8_lower(table["repo"]), pa.array(sorted(BENCHMARK_REPOS))).to_numpy(zero_copy_only=False)
+    heads = pc.utf8_slice_codeunits(table["content"], 0, NON_CODE_HEAD_CHARS).to_pylist()
+    nonCode = np.array([BLOCK_REASONS.index(nonCodeReason(head, path) or "") for head, path in zip(heads, table["path"].to_pylist())], dtype=np.uint8)
+    return np.where(benchmark, BLOCK_REASONS.index("benchmark-repo"), nonCode).astype(np.uint8)
 
 
 def loadKeys(workers: int) -> Keys:
@@ -83,7 +92,7 @@ def decide(keys: Keys) -> tuple[np.ndarray, Counter]:
     """Keep mask over all rows plus drop counts. Per hash the keeper is the first eval row, else the first train row."""
     total = len(keys.hashes)
     position = np.arange(total)
-    candidates = position[~keys.blocked]
+    candidates = position[keys.blocked == 0]
     order = candidates[np.lexsort((candidates, keys.isTrain[candidates], keys.hashes[candidates]))]
     sortedHashes = keys.hashes[order]
     isFirst = np.concatenate([[True], sortedHashes[1:] != sortedHashes[:-1]])
@@ -95,7 +104,7 @@ def decide(keys: Keys) -> tuple[np.ndarray, Counter]:
     duplicateOfEval = keys.isTrain[dropped] & keeperIsEval[~isFirst]
     counts = Counter(
         {
-            "benchmark-repo": int(keys.blocked.sum()),
+            **{reason: int((keys.blocked == code).sum()) for code, reason in enumerate(BLOCK_REASONS) if reason},
             "duplicate-of-eval": int(duplicateOfEval.sum()),
             "duplicate": int(len(dropped) - duplicateOfEval.sum()),
         }

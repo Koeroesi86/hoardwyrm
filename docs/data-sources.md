@@ -86,8 +86,14 @@ Checked on 2026-12-07 by web search restricted to the official sites and reposit
 - TheAlgorithms/Python: MIT.
 - python/peps (748 `pep-*.rst` files): 6 files name the Open Publication License (exclude); 36 carry neither public domain, CC0 nor Open Publication wording (exclude until read). The rest are usable.
 
+### Fourth pass: Go pages (clone of golang/website, golang/tour, golang/go.wiki)
+
+- Effective Go (`_content/doc/effective_go.html` in golang/website) has no license of its own; it is part of the site, so the go.dev copyright page applies (CC BY 4.0, "except as noted"). The page itself says it is not updated since 2009, so it lacks generics and modules; low value, low priority.
+- Go Code Review Comments exists as `CodeReviewComments.md` in the Go wiki repository, which has no license file. It is served under go.dev, so the same site-wide notice presumably applies; that is an inference, not a stated license. Use only with that caveat.
+- Tour of Go: `golang/tour` has only the BSD-3-Clause `LICENSE` and no Creative Commons text, so lessons are under BSD-3-Clause (attribution of the notice required).
+
 ## Still not verified
 
-- Effective Go page text and Go Code Review Comments (a wiki, not found through the API); the Tour lesson text.
+- Whether the Go wiki is covered by the site-wide CC BY notice (inferred only).
 - The Stack's full language list, and whether its markdown files are worth the download.
 - How attribution under CC BY applies to model weights. Keep a list of CC BY sources from the start.

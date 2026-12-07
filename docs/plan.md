@@ -181,6 +181,29 @@ Bigger bets, only with evidence:
 
 Order: eval harness (perplexity part), near-duplicate sample check, then items 2-4 and 6, then 5, and 8-9 only on evidence. Anything that changes the data means re-running filter, dedup, pack and tokenize.
 
+## Agent harness for a small model (later stage, after the eval harness; not committed)
+
+Judgement, not measured; written without having looked at the internals of Hermes or any specific harness. Applies to any loop that wraps the model with tools, prompts and memory.
+
+Where a harness helps a small model most:
+1. **Verify with real execution.** Write, compile, run tests, read errors, retry. The compiler, tests and linters act as a free judge instead of the model's own judgement. Probably the largest single lever.
+2. **Sample several, pick by tests.** Generate N candidates and keep the one that passes. Inference at 100-170M parameters is cheap; the cost is time, not memory.
+3. **Constrain the output.** Grammar-constrained decoding (valid JSON tool calls, valid syntax); a small tool set and a simple call format.
+4. **Edit through FIM.** Ask for a span to fill in rather than a whole-file rewrite or a diff format the model never saw.
+5. **Give it matching context.** A repository map (signatures only) plus dependency-ordered files, the same order used in packing (`docs/data-pack.md`).
+6. **Speed**: speculative decoding with a smaller draft model, prefix and KV caching for repeated context.
+
+Where it can keep improving:
+- **Verified trajectories**: keep attempts where the tests passed and train on them (rejection-sampling fine-tuning); failed attempts with their fixes become preference pairs. Same idea as the post-training options.
+- **A growing regression set**: every failure the harness hits becomes an eval case, so changes are measured and do not silently break.
+- **Prompt and tool tuning per checkpoint**, checked against that eval.
+
+Cautions:
+- Needs the eval harness (step 5); no gain is claimed without it.
+- Trajectories from real sessions may hold private code or secrets: apply the pipeline's redaction and license rules, and decide what is allowed in.
+- Do not train on another hosted model's outputs unless its terms allow it.
+- Fine-tuning from this loop uses the GPU, so it must fit the idle-runner schedule.
+
 ## Understanding and review (not committed)
 
 Ways to improve code understanding ("what does this function do", "does it fit the goal") beyond more pretraining data. All are design judgements, not measurements, and a 100-170M model will stay limited at judging fit. Nothing here is adopted until the eval harness (step 5) can measure it.

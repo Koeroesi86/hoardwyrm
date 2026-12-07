@@ -1,5 +1,7 @@
 # Probe results: base preset, 2026-12-06
 
+Model code moved to `scripts/hoardwyrm/model.py` on 2026-12-07. Base preset, old script against new: peak allocated / reserved identical (4k: 1.48 / 1.82 GiB, 32k: 2.11 / 2.36 GiB). Step time at 32k was 2.95 s before and 3.12 s after in one back-to-back run each, with tokenizing running on the CPU; not investigated.
+
 Command: `python scripts/memory-probe.py` (RTX 4070 Laptop 7.7 GiB, torch 2.15.0+cu132)
 Model: 98M params, 12 layers (3 global), d=768, window=4096, adamw8bit, checkpointing on.
 

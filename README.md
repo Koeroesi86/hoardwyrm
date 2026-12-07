@@ -145,6 +145,18 @@ Presets (parameter counts are printed by the probe):
 
 Output goes to `data/filtered/<language>/` (resumable, one stats file per shard, plus a `benchmark-drops.jsonl` audit log for new runs). It can run while the download is still going: it only takes shards that are finished. Rust shard 0 keeps 90.6% of its files. Deduplication is the next stage.
 
+## Loader and evaluation
+
+The model lives in `scripts/hoardwyrm/model.py`, the shard loader in `scripts/hoardwyrm/loader.py`. A training window depends only on (seed, step, row), so a resumed run needs just the step number. Eval windows are fixed, evenly spaced over the held-out repositories.
+
+```bash
+.venv/bin/python scripts/eval.py --checkpoint checkpoints/<file>.pt        # loss and perplexity per language
+.venv/bin/python scripts/eval.py --untrained --preset small --windows 4    # smoke test
+.venv/bin/python tests/loader-test.py
+```
+
+Smoke test on random weights (2026-12-07, small preset, 4 windows of 4096 per language): loss 10.47-10.53, against ln(32768) = 10.40.
+
 ## Background training (idle-only, capped GPU clock)
 
 Training is meant to run for weeks on the laptop without getting in the way. Three pieces, all in this repo:
@@ -202,7 +214,7 @@ Per-step tasks, prerequisites and exit checks: `docs/plan.md`.
 - [ ] **2. Data pipeline** (filter, exact dedup, repo packing done; tokenize and shard running; extra sources and quality filter to settle before training, see `docs/data-sources.md`): language-tagged shards, license filtering, near-dedup, repo-level packing in dependency order, FIM transform, a separate long-document set for the 32k/128k stages.
 - [ ] **3. Training script**: resumable, checkpoints often, curriculum (4k -> 32k -> 128k), RoPE base schedule, logging of loss by position.
 - [ ] **4. Core pretraining**: ~3B tokens for ~150M params (about 20 tokens per parameter).
-- [ ] **5. Evaluation harness**: per-language perplexity, MultiPL-E / HumanEval-style pass@1, repo-level completion (RepoBench / CrossCodeEval style), synthetic long-context retrieval.
+- [ ] **5. Evaluation harness** (per-language perplexity done, `scripts/eval.py`): per-language perplexity, MultiPL-E / HumanEval-style pass@1, repo-level completion (RepoBench / CrossCodeEval style), synthetic long-context retrieval.
 - [ ] **6. Specialization**: per-language continued pretraining, vocab trimming, compare against the core.
 - [ ] **7. Inference/export**: a loader that runs on 8GB. Custom hybrid attention is not supported by llama.cpp out of the box, so decide whether to keep a standard-architecture variant.
 

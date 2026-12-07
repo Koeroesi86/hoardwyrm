@@ -1,0 +1,230 @@
+"""The Hoardwyrm architecture: GQA, QK-norm, SwiGLU, hybrid sliding-window / global attention, tied embeddings.
+
+Shared by scripts/memory-probe.py and scripts/eval.py. Memory techniques that must stay: bf16 residual stream, per-layer
+gradient checkpointing (optionally offloaded to CPU), chunked MLP, chunked cross-entropy, FlexAttention block masks.
+"""
+
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.nn.attention.flex_attention import create_block_mask, flex_attention
+from torch.utils.checkpoint import checkpoint
+
+torch._dynamo.config.cache_size_limit = 64
+compiledFlexAttention = torch.compile(flex_attention)
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    vocabSize: int = 32768
+    dModel: int = 768
+    nLayers: int = 12
+    nHeads: int = 12
+    nKvHeads: int = 2
+    ffnHidden: int = 2048
+    window: int = 4096
+    globalEvery: int = 4
+    ropeBase: float = 1_000_000.0
+    mlpChunk: int = 8192
+    lossChunk: int = 2048
+    checkpointing: bool = True
+    nExperts: int = 0  # total language experts in the full mixture (0 = dense model)
+    expertFfn: int = 512
+    residentExperts: int = 0  # experts instantiated on the GPU (1 = only the language in use)
+    freezeCore: bool = False  # train only the experts (per-language expert training)
+    freezeEmbeddings: bool = False  # no grads or optimizer state for the tied embedding
+    offloadActivations: bool = False  # keep checkpointed layer inputs in pinned CPU RAM
+
+    @property
+    def headDim(self) -> int:
+        return self.dModel // self.nHeads
+
+
+PRESETS = {
+    "small": {"dModel": 512, "nHeads": 8, "nKvHeads": 2, "ffnHidden": 1536},
+    "base": {},
+    "large": {"dModel": 1024, "nHeads": 16, "nKvHeads": 4, "ffnHidden": 2816},
+}
+
+
+def buildRope(seqLen: int, headDim: int, base: float, device: torch.device):
+    invFreq = 1.0 / base ** (torch.arange(0, headDim, 2, device=device).float() / headDim)
+    freqs = torch.outer(torch.arange(seqLen, device=device).float(), invFreq)
+    return freqs.cos(), freqs.sin()
+
+
+def applyRope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    x1, x2 = x.chunk(2, dim=-1)
+    cos, sin = cos.to(x.dtype), sin.to(x.dtype)
+    return torch.cat((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1)
+
+
+def rmsNormMath(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    """RMSNorm with fp32 accumulation inside but a bf16 output (autocast would return fp32)."""
+    xf = x.float()
+    return (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)).to(x.dtype) * weight.to(x.dtype)
+
+
+# Compiled so the fp32 and RoPE intermediates are fused away instead of saved for backward.
+rmsNorm = torch.compile(rmsNormMath)
+
+
+@torch.compile
+def normRope(x, weight, eps, cos, sin):
+    return applyRope(rmsNormMath(x, weight, eps), cos, sin)
+
+
+class FusedRmsNorm(nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dim))
+        self.eps = eps
+
+    def forward(self, x):
+        return rmsNorm(x, self.weight, self.eps)
+
+
+def chunked(fn, x: torch.Tensor, size: int) -> torch.Tensor:
+    """Apply a per-token function in sequence chunks, recomputing each in backward."""
+    if not torch.is_grad_enabled() or x.shape[1] <= size:
+        return fn(x)
+    return torch.cat([checkpoint(fn, chunk, use_reentrant=False) for chunk in x.split(size, dim=1)], dim=1)
+
+
+def buildMasks(seqLen: int, window: int, device: torch.device) -> dict:
+    """Block masks keyed by isGlobal. _compile=True avoids materialising seqLen^2."""
+
+    def causal(b, h, q, kv):
+        return q >= kv
+
+    def sliding(b, h, q, kv):
+        return (q >= kv) & (q - kv < window)
+
+    return {
+        isGlobal: create_block_mask(mask, None, None, seqLen, seqLen, device=device, _compile=True)
+        for isGlobal, mask in ((True, causal), (False, sliding))
+    }
+
+
+class OffloadedCheckpoint(torch.autograd.Function):
+    """Gradient checkpointing whose saved layer input lives in pinned CPU RAM, not VRAM.
+
+    Everything runs on the current CUDA stream, so the copies are ordered with compute
+    and need no extra synchronisation. The backward recomputes the layer from the CPU copy.
+    """
+
+    @staticmethod
+    @torch.amp.custom_fwd(device_type="cuda")
+    def forward(ctx, fn, x):
+        ctx.fn = fn
+        ctx.saved = torch.empty(x.shape, dtype=x.dtype, device="cpu", pin_memory=True)
+        ctx.saved.copy_(x, non_blocking=True)
+        with torch.no_grad():
+            return fn(x)
+
+    @staticmethod
+    @torch.amp.custom_bwd(device_type="cuda")
+    def backward(ctx, grad):
+        x = ctx.saved.to(grad.device, non_blocking=True).requires_grad_(True)
+        with torch.enable_grad():
+            out = ctx.fn(x)
+        torch.autograd.backward(out, grad)
+        return None, x.grad
+
+
+class Attention(nn.Module):
+    def __init__(self, cfg: ModelConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.q = nn.Linear(cfg.dModel, cfg.nHeads * cfg.headDim, bias=False)
+        self.kv = nn.Linear(cfg.dModel, 2 * cfg.nKvHeads * cfg.headDim, bias=False)
+        self.o = nn.Linear(cfg.nHeads * cfg.headDim, cfg.dModel, bias=False)
+        self.qNorm = FusedRmsNorm(cfg.headDim)
+        self.kNorm = FusedRmsNorm(cfg.headDim)
+
+    def forward(self, x, cos, sin, blockMask):
+        cfg = self.cfg
+        b, t, _ = x.shape
+        q = self.q(x).view(b, t, cfg.nHeads, cfg.headDim).transpose(1, 2)
+        k, v = self.kv(x).view(b, t, 2, cfg.nKvHeads, cfg.headDim).unbind(2)
+        q = normRope(q, self.qNorm.weight, self.qNorm.eps, cos, sin)
+        k = normRope(k.transpose(1, 2), self.kNorm.weight, self.kNorm.eps, cos, sin)
+        out = compiledFlexAttention(q, k, v.transpose(1, 2), block_mask=blockMask, enable_gqa=True)
+        return self.o(out.transpose(1, 2).reshape(b, t, -1))
+
+
+class SwiGlu(nn.Module):
+    def __init__(self, dModel: int, hidden: int):
+        super().__init__()
+        self.gateUp = nn.Linear(dModel, 2 * hidden, bias=False)
+        self.down = nn.Linear(hidden, dModel, bias=False)
+
+    def forward(self, x):
+        gate, up = self.gateUp(x).chunk(2, dim=-1)
+        return self.down(F.silu(gate) * up)
+
+
+class Block(nn.Module):
+    def __init__(self, cfg: ModelConfig, isGlobal: bool):
+        super().__init__()
+        self.cfg = cfg
+        self.isGlobal = isGlobal
+        self.attnNorm = FusedRmsNorm(cfg.dModel)
+        self.mlpNorm = FusedRmsNorm(cfg.dModel)
+        self.attn = Attention(cfg)
+        self.mlp = SwiGlu(cfg.dModel, cfg.ffnHidden)
+        self.experts = nn.ModuleList(SwiGlu(cfg.dModel, cfg.expertFfn) for _ in range(cfg.residentExperts))
+
+    def ffn(self, x, expert: int):
+        """Shared MLP plus the statically routed language expert (if any are resident)."""
+        h = self.mlpNorm(x)
+        if not self.experts:
+            return self.mlp(h)
+        return self.mlp(h) + self.experts[expert](h)
+
+    def forward(self, x, cos, sin, blockMask, expert):
+        x = x + self.attn(self.attnNorm(x), cos, sin, blockMask)
+        return x + chunked(lambda h: self.ffn(h, expert), x, self.cfg.mlpChunk)
+
+
+def lossChunk(hidden: torch.Tensor, weight: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    return F.cross_entropy(F.linear(hidden, weight).float(), targets, reduction="sum")
+
+
+class Model(nn.Module):
+    def __init__(self, cfg: ModelConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.embed = nn.Embedding(cfg.vocabSize, cfg.dModel)
+        nn.init.normal_(self.embed.weight, std=0.02)
+        self.blocks = nn.ModuleList(
+            Block(cfg, isGlobal=(i + 1) % cfg.globalEvery == 0) for i in range(cfg.nLayers)
+        )
+        self.norm = FusedRmsNorm(cfg.dModel)
+
+    def runBlock(self, block, x, cos, sin, masks, expert):
+        mask = masks[block.isGlobal]
+        fn = lambda h: block(h, cos, sin, mask, expert)
+        if self.cfg.offloadActivations:
+            return OffloadedCheckpoint.apply(fn, x)
+        if not self.cfg.checkpointing:
+            return fn(x)
+        return checkpoint(fn, x, use_reentrant=False)
+
+    def forward(self, ids, targets, masks, expert=0):
+        cfg = self.cfg
+        cos, sin = buildRope(ids.shape[1], cfg.headDim, cfg.ropeBase, ids.device)
+        x = self.embed(ids).to(torch.bfloat16)  # bf16 residual stream halves checkpointed activations
+        if self.cfg.offloadActivations and not x.requires_grad:
+            x.requires_grad_(True)  # custom Function needs a grad-requiring input (frozen embeddings)
+        for block in self.blocks:
+            x = self.runBlock(block, x, cos, sin, masks, expert)
+        hidden = self.norm(x).reshape(-1, cfg.dModel)
+        flatTargets = targets.reshape(-1)
+        total = sum(
+            checkpoint(lossChunk, h, self.embed.weight, t, use_reentrant=False)
+            for h, t in zip(hidden.split(cfg.lossChunk), flatTargets.split(cfg.lossChunk))
+        )
+        return total / flatTargets.numel()

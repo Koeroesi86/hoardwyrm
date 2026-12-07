@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Per-language perplexity on the eval split (repositories never seen in training).
+
+  python scripts/eval.py --checkpoint checkpoints/step-1000.pt
+  python scripts/eval.py --untrained --preset small --windows 4     # smoke test: loss should be near ln(vocabSize), about 10.4
+
+A checkpoint is a torch.save dict: "config" (asdict of ModelConfig), "model" (state dict) and, for a mixture, optionally
+"expertByLanguage" ({language: resident expert index}). The windows are the same on every run, so numbers are comparable
+as long as the shards, --seq-len and --windows are unchanged.
+"""
+
+import os
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+import argparse
+import json
+import math
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from hoardwyrm.loader import LanguageStream, evalWindows
+from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def loadModel(args: argparse.Namespace) -> tuple[Model, dict[str, int]]:
+    if args.untrained:
+        torch.manual_seed(0)
+        return Model(ModelConfig(**PRESETS[args.preset], checkpointing=False)), {}
+    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    model = Model(replace(ModelConfig(**saved["config"]), checkpointing=False, offloadActivations=False))
+    model.load_state_dict(saved["model"])
+    return model, saved.get("expertByLanguage", {})
+
+
+@torch.no_grad()
+def meanLoss(model: Model, windows: list[np.ndarray], masks: dict, expert: int, device: torch.device) -> float:
+    """Mean cross-entropy in nats per token; every window has the same length, so a plain mean is exact."""
+    with torch.autocast(device.type, dtype=torch.bfloat16):
+        losses = [
+            model(tokens[:, :-1], tokens[:, 1:], masks, expert).item()
+            for tokens in (torch.from_numpy(window)[None].to(device) for window in windows)
+        ]
+    return sum(losses) / len(losses)
+
+
+def evaluate(model: Model, experts: dict[str, int], language: str, masks: dict, args: argparse.Namespace, device: torch.device) -> dict:
+    stream = LanguageStream(args.data / language, "eval", args.seqLen)
+    loss = meanLoss(model, evalWindows(stream, args.windows), masks, experts.get(language, 0), device)
+    return {"loss": loss, "perplexity": math.exp(loss), "tokens": args.windows * args.seqLen}
+
+
+def parseArgs() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--checkpoint", type=Path)
+    source.add_argument("--untrained", action="store_true", help="random weights, to smoke-test the harness")
+    parser.add_argument("--preset", choices=PRESETS, default="base", help="model size for --untrained")
+    parser.add_argument("--data", type=Path, default=ROOT / "data" / "shards")
+    parser.add_argument("--languages", nargs="+", default=["go", "python", "rust", "typescript"])
+    parser.add_argument("--seq-len", dest="seqLen", type=int, default=4096)
+    parser.add_argument("--windows", type=int, default=64, help="eval windows per language")
+    parser.add_argument("--output", type=Path, default=None, help="JSON results path (default: results/eval-<timestamp>.json)")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parseArgs()
+    if not torch.cuda.is_available():
+        raise SystemExit("CUDA is not available")
+    if args.seqLen % 128:
+        raise SystemExit("--seq-len must be a multiple of 128 (FlexAttention block size)")
+    device = torch.device("cuda")
+    model, experts = loadModel(args)
+    model.to(device).eval()
+    masks = buildMasks(args.seqLen, model.cfg.window, device)
+    results = {language: evaluate(model, experts, language, masks, args, device) for language in args.languages}
+    print(f"{'language':<12}{'tokens':>12}{'loss':>9}{'perplexity':>13}")
+    for language, entry in results.items():
+        print(f"{language:<12}{entry['tokens']:>12,}{entry['loss']:>9.3f}{entry['perplexity']:>13.2f}")
+    output = args.output or ROOT / "results" / f"eval-{datetime.now():%Y%m%d-%H%M%S}.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "seqLen": args.seqLen, "windows": args.windows, "languages": results}, indent=2))
+    print(f"\nWrote {output}")
+
+
+if __name__ == "__main__":
+    main()

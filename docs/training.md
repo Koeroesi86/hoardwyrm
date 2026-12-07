@@ -45,9 +45,35 @@ The first version failed when stopped after step 7 (largest weight difference 3.
 now calls `torch._dynamo.reset()` at the start of each stage, and the same case matches exactly. The likely cause is that
 kernels compiled after another sequence length round differently from kernels compiled first.
 
+## Short run, small preset (2026-12-07)
+
+```
+.venv/bin/python scripts/train.py --name s-smoke --preset small --total-tokens 50000000 --resume
+.venv/bin/python scripts/eval.py --checkpoint checkpoints/s-smoke/step-00001491.pt
+```
+
+53.0M params, 1,491 steps over all three sequence lengths, finished.
+
+| Context | Logged tokens/s (median) | Peak reserved |
+|---|---|---|
+| 4k (steps 1-1221) | 10,710 | 1.58 GiB |
+| 32k (steps 1222-1480) | 6,296 | 1.82 GiB |
+| 128k (steps 1481-1491) | 2,967 (one log entry, includes compile time) | 2.68 GiB |
+
+Held-out eval, 64 windows of 4096 tokens per language (random weights give about 10.4):
+
+| Language | Loss | Perplexity |
+|---|---|---|
+| go | 3.666 | 39.1 |
+| python | 4.434 | 84.2 |
+| rust | 3.655 | 38.7 |
+| typescript | 4.027 | 56.1 |
+
+The trainer works end to end on real data. These numbers are the baseline for comparing data changes at the same size and
+token count. Differences between languages are not a quality ranking: each language has its own eval text.
+
 ## Not tested yet
 
 - Resume inside the 128k stage (activation offload) or with the `small`, `base` or `large` presets.
-- Memory across a stage change in one process.
 - Expert training (`--freeze-core`, `--init-from`).
 - A real SIGTERM from the idle runner (the check uses `--stop-after`, which sets the same stop flag).

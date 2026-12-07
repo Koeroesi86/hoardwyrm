@@ -1,4 +1,4 @@
-# Documentation sources and attribution
+# Documentation and fundamentals sources and attribution
 
 Written by `scripts/data-docs.py attribution`; do not edit by hand. Ship this list with any published weights.
 Changes made to the texts: mdBook includes inlined, secrets and e-mail addresses replaced, files joined and tokenized.
@@ -19,3 +19,24 @@ Changes made to the texts: mdBook includes inlined, secrets and e-mail addresses
 | google-go-style | go | https://github.com/google/styleguide | `701938788548` | CC-BY-3.0, Apache-2.0 | Google |
 | typescript-handbook | typescript | https://github.com/microsoft/TypeScript-Website | `4d5141c3fdf9` | CC-BY-4.0, MIT | Microsoft |
 | google-typescript-style | typescript | https://github.com/google/styleguide | `701938788548` | CC-BY-3.0, Apache-2.0 | Google |
+| opendsa | general | https://github.com/OpenDSA/OpenDSA | `63772a842ffb` | MIT | Ville Karavirta, Cliff Shaffer and OpenDSA contributors |
+| open-data-structures | general | https://github.com/patmorin/ods | `9d22c44906dd` | CC-BY-2.5-CA | Pat Morin, Open Data Structures (opendatastructures.org) |
+| algorithms-python | python | https://github.com/TheAlgorithms/Python | `30507bbe4139` | MIT | TheAlgorithms and contributors |
+| algorithms-rust | rust | https://github.com/TheAlgorithms/Rust | `976f1cdcdab3` | MIT | The Algorithms |
+| algorithms-go | go | https://github.com/TheAlgorithms/Go | `5ba447ec5ff3` | MIT | The Algorithms and contributors |
+| algorithms-typescript | typescript | https://github.com/TheAlgorithms/TypeScript | `19b4ced86c99` | MIT | The Algorithms |
+| aosa-books | general | https://github.com/aosabook/aosabook | `12308deff812` | CC-BY-3.0 | chapter authors, The Architecture of Open Source Applications (aosabook.org) |
+| aosa-500lines | general | https://github.com/aosabook/500lines | `fba689d101eb` | CC-BY-3.0, MIT | chapter authors, 500 Lines or Less (aosabook.org) |
+| google-eng-practices | general | https://github.com/google/eng-practices | `3bb3ec25b3b0` | CC-BY-3.0 | Google |
+| microsoft-engineering-playbook | general | https://github.com/microsoft/code-with-engineering-playbook | `0bf3f2ca72e4` | CC-BY-4.0, MIT | Microsoft |
+| system-design-primer | general | https://github.com/donnemartin/system-design-primer | `ae9bbd7b02d9` | CC-BY-4.0 | Donne Martin |
+| twelve-factor | general | https://github.com/heroku/12factor | `5d2c4da9b888` | MIT | Adam Wiggins |
+| google-aip | general | https://github.com/aip-dev/google.aip.dev | `b78e92a9bfda` | CC-BY-4.0, Apache-2.0 | Google and AIP authors |
+| microsoft-api-guidelines | general | https://github.com/microsoft/api-guidelines | `1c58ca7f1eb5` | CC-BY-4.0 | Microsoft |
+| learn-go-with-tests | go | https://github.com/quii/learn-go-with-tests | `592e9f747e9e` | MIT | Christopher James |
+| go-patterns | go | https://github.com/tmrts/go-patterns | `f978e4203617` | Apache-2.0 | Tamer Tas and contributors |
+| comprehensive-rust | rust | https://github.com/google/comprehensive-rust | `fe9f54e3e164` | CC-BY-4.0, Apache-2.0 | Google |
+| rust-async-book | rust | https://github.com/rust-lang/async-book | `840327a2e8ea` | MIT | Aaron Turon and async-book contributors |
+| typescript-deep-dive | typescript | https://github.com/basarat/typescript-book | `e31fe92c3afe` | CC-BY-4.0 | Basarat Ali Syed |
+| clean-code-typescript | typescript | https://github.com/labs42io/clean-code-typescript | `05a25e8fb8f4` | MIT | Labs42 and contributors |
+| clean-code-python | python | https://github.com/zedr/clean-code-python | `dfa0f7c24a4f` | MIT | Ryan McDermott, adapted by Rigel Di Scala (zedr) |

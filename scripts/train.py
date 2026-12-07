@@ -40,6 +40,7 @@ from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
 
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_INTERRUPTED = 75
+ADDED_SETTINGS = {"docsShare": 0.0}  # settings newer than some checkpoints, with the value those runs used
 MIXTURE = {"ffnHidden": 1408, "expertFfn": 1408}  # the decided mixture recipe (CLAUDE.md)
 
 
@@ -162,7 +163,7 @@ class ExpertBank:
 
 def runSettings(args: argparse.Namespace) -> dict:
     """Everything that decides what the run computes; a resume must match it."""
-    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom")
+    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare")
     return {name: getattr(args, name) for name in names}
 
 
@@ -255,7 +256,8 @@ def save(run: Run, runDir: Path, keep: int) -> None:
 
 
 def load(path: Path) -> dict:
-    return torch.load(path, map_location="cpu", weights_only=True)
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    return {**saved, "run": {**ADDED_SETTINGS, **saved["run"]}}
 
 
 def startingPoint(args: argparse.Namespace) -> dict:
@@ -286,7 +288,7 @@ def prepareStage(run: Run, args: argparse.Namespace, index: int, device: torch.d
     torch._dynamo.reset()
     run.model.cfg = replace(run.model.cfg, offloadActivations=stage.offload)
     weights = dict(zip(args.languages, args.weights))
-    sampler = TrainSampler(args.data, weights, stage.seqLen, args.seed, int(stage.seqLen * stage.minDocShare))
+    sampler = TrainSampler(args.data, weights, stage.seqLen, args.seed, int(stage.seqLen * stage.minDocShare), args.docsShare)
     return StageData(index, sampler, buildMasks(stage.seqLen, run.model.cfg.window, device))
 
 
@@ -386,6 +388,7 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--data", type=Path, default=ROOT / "data" / "shards")
     parser.add_argument("--languages", nargs="+", default=["go", "python", "rust", "typescript"])
     parser.add_argument("--weights", type=float, nargs="+", default=None, help="sampling weight per language (default: equal)")
+    parser.add_argument("--docs-share", dest="docsShare", type=float, default=0.0, help="share of windows taken from documentation and fundamentals (0: by their size only)")
     parser.add_argument("--schedule", choices=SCHEDULES, default="core")
     parser.add_argument("--total-tokens", dest="totalTokens", type=int, default=None)
     parser.add_argument("--lr", type=float, default=3e-4)
@@ -403,6 +406,8 @@ def parseArgs() -> argparse.Namespace:
     args.weights = args.weights or [1.0] * len(args.languages)
     if len(args.weights) != len(args.languages):
         raise SystemExit("--weights needs one value per language")
+    if not 0 <= args.docsShare <= 1:
+        raise SystemExit("--docs-share must be between 0 and 1")
     args.totalTokens = args.totalTokens or SCHEDULES[args.schedule].totalTokens
     args.languageBlock = args.languageBlock or (50 if args.mixture else 1)
     return args

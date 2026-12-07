@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Official documentation as a data source: clone the official repositories and add their pages to the filtered shards.
+"""Documentation and coding-fundamentals sources: clone the repositories and add their files to the filtered shards.
 
     python3 -I scripts/data-docs.py fetch         # shallow, sparse clones into data/docs-raw/ (needs git and the network)
     python3 -I scripts/data-docs.py check         # apply every filter and print counts, write no data (standard library only)
@@ -10,6 +10,7 @@ Run `import` before the dedup stage, which then treats these files like the Stac
 DOC_LICENSES (scripts/filters.py), the content filters, the benchmark leakage check and redaction. The line-length and
 alphanumeric rules are not applied, because they are tuned for code. All rows go to the train split, so the eval stays code only.
 mdBook include directives are replaced by the lines they point to. A source is added by adding an entry to SOURCES.
+A source with language GENERAL has no programming language: each of its files goes to one language, chosen by a hash of its path.
 The cloned repositories are untrusted data: nothing in them is executed, and no file outside a clone is ever read.
 """
 
@@ -43,6 +44,7 @@ INCLUDE = re.compile(r"\{\{#(?:rustdoc_include|include|playground)\s+([^\s}]+)[^
 ANCHOR_LINE = re.compile(r"ANCHOR(?:_END)?:\s*[\w-]+")
 RUST_LICENSES = ("MIT", "Apache-2.0")
 RUST_LICENSE_FILES = ("LICENSE-APACHE", "LICENSE-MIT")
+GENERAL = "general"  # not tied to a programming language
 
 
 def publicDomainPep(content: str) -> bool:
@@ -61,6 +63,7 @@ class Source:
     licenseFiles: tuple[str, ...] = ()  # must exist in the clone
     branch: str = ""  # empty: the default branch
     accepts: Callable[[str], bool] = lambda content: True  # per-file license wording check
+    sparse: bool = True  # False: check out the whole repository
 
 
 SOURCES = [
@@ -91,7 +94,35 @@ SOURCES = [
         ("packages/documentation/copy/en",), ("packages/documentation/copy/en/**/*.md",), ("LICENSE", "LICENSE-CODE"), "v2",
     ),
     Source("google-typescript-style", "typescript", "google/styleguide", ("CC-BY-3.0", "Apache-2.0"), "Google", (), ("tsguide.md",), ("LICENSE",)),
+    # coding fundamentals: algorithms and data structures
+    Source("opendsa", GENERAL, "OpenDSA/OpenDSA", ("MIT",), "Ville Karavirta, Cliff Shaffer and OpenDSA contributors", ("RST/en",), ("RST/en/**/*.rst",), ("MIT-license.txt",)),
+    Source("open-data-structures", GENERAL, "patmorin/ods", ("CC-BY-2.5-CA",), "Pat Morin, Open Data Structures (opendatastructures.org)", ("latex",), ("latex/*.tex",), ("COPYING",)),
+    Source("algorithms-python", "python", "TheAlgorithms/Python", ("MIT",), "TheAlgorithms and contributors", (), ("**/*.py",), ("LICENSE.md",), sparse=False),
+    Source("algorithms-rust", "rust", "TheAlgorithms/Rust", ("MIT",), "The Algorithms", (), ("src/**/*.rs",), ("LICENSE",), sparse=False),
+    Source("algorithms-go", "go", "TheAlgorithms/Go", ("MIT",), "The Algorithms and contributors", (), ("**/*.go",), ("LICENSE",), sparse=False),
+    Source("algorithms-typescript", "typescript", "TheAlgorithms/TypeScript", ("MIT",), "The Algorithms", (), ("**/*.ts",), ("LICENSE",), sparse=False),
+    # coding fundamentals: design, architecture and engineering practice
+    Source(
+        "aosa-books", GENERAL, "aosabook/aosabook", ("CC-BY-3.0",), "chapter authors, The Architecture of Open Source Applications (aosabook.org)",
+        ("src/v1/tex/en", "src/v2/tex/en", "src/posa/mobi"), ("src/v1/tex/en/*.tex", "src/v2/tex/en/*.tex", "src/posa/mobi/*.markdown"), ("LICENSE.md",),
+    ),
+    Source("aosa-500lines", GENERAL, "aosabook/500lines", ("CC-BY-3.0", "MIT"), "chapter authors, 500 Lines or Less (aosabook.org)", (), ("*/*.markdown",), ("LICENSE.md",), sparse=False),
+    Source("google-eng-practices", GENERAL, "google/eng-practices", ("CC-BY-3.0",), "Google", ("review",), ("review/**/*.md",), ("LICENSE",)),
+    Source("microsoft-engineering-playbook", GENERAL, "microsoft/code-with-engineering-playbook", ("CC-BY-4.0", "MIT"), "Microsoft", ("docs",), ("docs/**/*.md",), ("LICENSE", "LICENSE-CODE")),
+    Source("system-design-primer", GENERAL, "donnemartin/system-design-primer", ("CC-BY-4.0",), "Donne Martin", ("solutions",), ("README.md", "solutions/**/README.md", "solutions/**/*.py"), ("LICENSE.txt",)),
+    Source("twelve-factor", GENERAL, "heroku/12factor", ("MIT",), "Adam Wiggins", ("content/en",), ("content/en/*.md",), ("LICENSE",)),
+    Source("google-aip", GENERAL, "aip-dev/google.aip.dev", ("CC-BY-4.0", "Apache-2.0"), "Google and AIP authors", ("aip",), ("aip/**/*.md",), ("LICENSE.md",)),
+    Source("microsoft-api-guidelines", GENERAL, "microsoft/api-guidelines", ("CC-BY-4.0",), "Microsoft", ("azure", "graph"), ("azure/**/*.md", "graph/**/*.md"), ("license.txt",)),
+    # coding fundamentals in one language: testing, concurrency, idioms
+    Source("learn-go-with-tests", "go", "quii/learn-go-with-tests", ("MIT",), "Christopher James", (), ("*.md", "*/**/*.go"), ("LICENSE.md",), sparse=False),
+    Source("go-patterns", "go", "tmrts/go-patterns", ("Apache-2.0",), "Tamer Tas and contributors", (), ("**/*.md",), ("LICENSE",), sparse=False),
+    Source("comprehensive-rust", "rust", "google/comprehensive-rust", ("CC-BY-4.0", "Apache-2.0"), "Google", ("src",), ("src/**/*.md",), ("LICENSE", "LICENSE-CC-BY")),
+    Source("rust-async-book", "rust", "rust-lang/async-book", ("MIT",), "Aaron Turon and async-book contributors", ("src", "examples"), ("src/**/*.md",), ("LICENSE",)),
+    Source("typescript-deep-dive", "typescript", "basarat/typescript-book", ("CC-BY-4.0",), "Basarat Ali Syed", ("docs",), ("docs/**/*.md",), ("LICENSE.md",)),
+    Source("clean-code-typescript", "typescript", "labs42io/clean-code-typescript", ("MIT",), "Labs42 and contributors", (), ("README.md",), ("LICENSE",)),
+    Source("clean-code-python", "python", "zedr/clean-code-python", ("MIT",), "Ryan McDermott, adapted by Rigel Di Scala (zedr)", (), ("README.md",), ("LICENSE",)),
 ]
+LANGUAGES = sorted({source.language for source in SOURCES} - {GENERAL})
 
 
 def git(*arguments: str) -> str:
@@ -111,7 +142,8 @@ def fetchSource(source: Source) -> None:
     partial = target.with_name(target.name + ".tmp")
     shutil.rmtree(partial, ignore_errors=True)
     branch = ["--branch", source.branch] if source.branch else []
-    git("clone", "--depth", "1", "--filter=blob:none", "--sparse", *branch, f"https://github.com/{source.repo}.git", str(partial))
+    sparse = ["--sparse"] if source.sparse else []
+    git("clone", "--depth", "1", "--filter=blob:none", *sparse, *branch, f"https://github.com/{source.repo}.git", str(partial))
     if source.folders:
         git("-C", str(partial), "sparse-checkout", "set", *source.folders)
     partial.rename(target)
@@ -164,9 +196,15 @@ def judge(content: str, path: str, source: Source, index: BenchmarkIndex) -> str
     return reason or ("benchmark" if index.matches(content) else None)
 
 
+def languageOf(source: Source, path: str) -> str:
+    if source.language != GENERAL:
+        return source.language
+    return LANGUAGES[int.from_bytes(hashlib.sha1(f"{source.repo}/{path}".encode()).digest()[:4]) % len(LANGUAGES)]
+
+
 def docRow(source: Source, path: str, content: str, part: int) -> dict:
     return {
-        "hexsha": hashlib.sha1(content.encode()).hexdigest(), "language": source.language, "repo": f"docs:{source.repo}#{part}",
+        "hexsha": hashlib.sha1(content.encode()).hexdigest(), "language": languageOf(source, path), "repo": f"docs:{source.repo}#{part}",
         "path": path, "licenses": list(source.licenses), "stars": 0, "size": len(content.encode()), "split": "train",
         "contentHash": contentHash(content), "content": content,
     }
@@ -240,7 +278,7 @@ def importRows(args: argparse.Namespace) -> None:
     import pyarrow.parquet as pq
 
     rows, manifest = buildRows()
-    for language in sorted({source.language for source in SOURCES}):
+    for language in LANGUAGES:
         target = OUT / language / "docs.parquet"
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(target.name + ".tmp")
@@ -256,7 +294,7 @@ def attributionLine(source: Source) -> str:
 
 def attribution(args: argparse.Namespace) -> None:
     header = [
-        "# Documentation sources and attribution",
+        "# Documentation and fundamentals sources and attribution",
         "",
         "Written by `scripts/data-docs.py attribution`; do not edit by hand. Ship this list with any published weights.",
         "Changes made to the texts: mdBook includes inlined, secrets and e-mail addresses replaced, files joined and tokenized.",

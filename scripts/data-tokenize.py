@@ -1,7 +1,8 @@
 """Tokenize packed repositories into binary shards: path markers, fill-in-the-middle, language tags.
 
 Input: data/packed (scripts/data-pack.py). Output: data/shards/<language>/<split>-<pack>.bin (uint16 token ids) and
-<split>-<pack>.idx.npy (int64 document start offsets, one more entry than documents), plus a stats json per shard.
+<split>-<pack>.idx.npy (int64 document start offsets, one more entry than documents), <split>-<pack>.docs.npy (one bool per
+document: from scripts/data-docs.py), plus a stats json per shard.
 
 Document format (one repository, or one run of consecutive files of a repository that does not fit the window):
 
@@ -41,6 +42,7 @@ FIM_MIN_CHARS = 20
 SEED = 0
 SPECIAL_OPENING = re.compile(r"<\|(?=[\w:]+\|>)")
 TRAIN = "train"
+DOCS_REPO_PREFIX = "docs:"  # repository names written by scripts/data-docs.py
 
 _tokenizer: Tokenizer | None = None
 
@@ -118,13 +120,15 @@ def tokenizeShard(pack: Path) -> dict[str, int]:
         for row in rows
     ]
     encoded = [encoding.ids for encoding in tokenizer.encode_batch(segments, add_special_tokens=False)]
-    outputs: dict[str, tuple[list[np.ndarray], list[int]]] = {"train": ([], []), "eval": ([], [])}
+    outputs: dict[str, tuple[list[np.ndarray], list[int], list[bool]]] = {"train": ([], [], []), "eval": ([], [], [])}
     for row, repoPlans in zip(rows, plans):
-        chunks, offsets = outputs[row["split"]]
+        chunks, offsets, docs = outputs[row["split"]]
         for document in splitDocument(row["language"], [assemble(plan, encoded) for plan in repoPlans], counter):
             chunks.append(np.asarray(document, dtype=np.uint16))
             offsets.append(len(document))
+            docs.append(row["repo"].startswith(DOCS_REPO_PREFIX))
     stats = {split: writeSplit(pack, split, *outputs[split]) for split in outputs}
+    counter["docsTokens"] = sum(length for _, lengths, docs in outputs.values() for length, isDoc in zip(lengths, docs) if isDoc)
     return {**counter, **{f"{split}Tokens": value["tokens"] for split, value in stats.items()}, **{f"{split}Docs": value["docs"] for split, value in stats.items()}}
 
 
@@ -145,7 +149,7 @@ def splitDocument(language: str, files: list[list[int]], counter: Counter[str]) 
     return [*documents, [tag, *current, SPECIAL["eos"]]] if current else documents
 
 
-def writeSplit(pack: Path, split: str, chunks: list[np.ndarray], lengths: list[int]) -> dict[str, int]:
+def writeSplit(pack: Path, split: str, chunks: list[np.ndarray], lengths: list[int], docs: list[bool]) -> dict[str, int]:
     language = pack.parent.name
     target = OUT / language
     target.mkdir(parents=True, exist_ok=True)
@@ -153,6 +157,7 @@ def writeSplit(pack: Path, split: str, chunks: list[np.ndarray], lengths: list[i
     data = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.uint16)
     data.tofile(target / f"{name}.bin")
     np.save(target / f"{name}.idx.npy", np.concatenate([[0], np.cumsum(lengths, dtype=np.int64)]))
+    np.save(target / f"{name}.docs.npy", np.asarray(docs, dtype=bool))
     return {"tokens": int(data.size), "docs": len(lengths)}
 
 
@@ -184,9 +189,9 @@ def report(args: argparse.Namespace) -> None:
             total.update(json.loads(stats.read_text()))
         manifest[language] = dict(total)
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"{'language':<12}{'train tokens':>16}{'eval tokens':>14}{'train docs':>12}{'fim files':>12}{'broken specials':>17}")
+    print(f"{'language':<12}{'train tokens':>16}{'eval tokens':>14}{'train docs':>12}{'fim files':>12}{'broken specials':>17}{'docs tokens':>14}")
     for language, entry in manifest.items():
-        print(f"{language:<12}{entry.get('trainTokens', 0):>16,}{entry.get('evalTokens', 0):>14,}{entry.get('trainDocs', 0):>12,}{entry.get('fimFiles', 0):>12,}{entry.get('brokenSpecials', 0):>17,}")
+        print(f"{language:<12}{entry.get('trainTokens', 0):>16,}{entry.get('evalTokens', 0):>14,}{entry.get('trainDocs', 0):>12,}{entry.get('fimFiles', 0):>12,}{entry.get('brokenSpecials', 0):>17,}{entry.get('docsTokens', 0):>14,}")
 
 
 def main() -> None:

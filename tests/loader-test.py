@@ -24,6 +24,10 @@ def writeShard(directory: Path, name: str, lengths: list[int]) -> None:
     np.save(directory / f"{name}.idx.npy", offsets)
 
 
+def markDocs(directory: Path, name: str, marks: list[bool]) -> None:
+    np.save(directory / f"{name}.docs.npy", np.array(marks))
+
+
 class LoaderTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -70,6 +74,30 @@ class LoaderTest(unittest.TestCase):
     def testShardsTooShortAreRejected(self):
         with self.assertRaises(ValueError):
             LanguageStream(self.root / "rust", "train", seqLen=1000)
+
+    def docsRoot(self) -> Path:
+        """One shard: a code document and then a documentation document; tokens from 500 on are documentation."""
+        writeShard(self.root / "docs" / "go", "train-pack-00000", [400, 400])
+        markDocs(self.root / "docs" / "go", "train-pack-00000", [False, True])
+        return self.root / "docs"
+
+    def docsFraction(self, share: float) -> float:
+        sampler = TrainSampler(self.docsRoot(), {"go": 1}, seqLen=16, docsShare=share)
+        return sum(int(sampler.sample(step)[1][1]) >= 500 for step in range(400)) / 400
+
+    def testDocsShareRaisesTheShareOfDocumentation(self):
+        self.assertAlmostEqual(self.docsFraction(0.0), 0.5, delta=0.1)
+        self.assertAlmostEqual(self.docsFraction(0.5), 0.75, delta=0.1)
+        self.assertEqual(self.docsFraction(1.0), 1.0)
+
+    def testNoDocsShareNeedsNoMarksAndKeepsTheWindows(self):
+        plain, zero = self.sampler(), TrainSampler(self.root, {"go": 1, "rust": 1}, seqLen=16, docsShare=0.0)
+        for step in range(50):
+            np.testing.assert_array_equal(plain.sample(step)[1], zero.sample(step)[1])
+
+    def testDocsShareWithoutMarksIsRejected(self):
+        with self.assertRaisesRegex(ValueError, "rebuild the shards"):
+            TrainSampler(self.root, {"go": 1}, seqLen=16, docsShare=0.1)
 
     def testEvalWindowsAreFixed(self):
         stream = LanguageStream(self.root / "go", "eval", seqLen=16)

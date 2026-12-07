@@ -128,12 +128,12 @@ Presets (parameter counts are printed by the probe):
 
 `scripts/data-dedup.py run` drops files of benchmark repositories, Git LFS pointers and XML in `.ts` files, removes exact duplicates across all languages (an eval copy always wins over train copies), and writes `data/deduped/`. All four languages with the documentation sources: 26,944,680 files in, 26,912,649 out, about 3.5 minutes at a 40% CPU cap. Details: `docs/data-dedup.md`.
 
-Official documentation for the four languages is a second source (`scripts/data-docs.py`, sources and licenses in `docs/data-sources.md`, attribution in `docs/attribution.md`). To rebuild from the filtered shards with it keeping the old outputs:
+Official documentation and coding-fundamentals material are a second source (`scripts/data-docs.py`, sources and licenses in `docs/data-sources.md`, attribution in `docs/attribution.md`). To rebuild from the filtered shards with it keeping the old outputs:
 
 ```bash
 python3 -I scripts/data-docs.py fetch
 .venv/bin/python -I scripts/data-docs.py import
-for stage in deduped packed shards; do mv data/$stage data/$stage-v1; done
+for stage in deduped packed shards; do mv data/$stage data/$stage-v2; done   # pick a suffix that does not exist yet
 .venv/bin/python scripts/data-dedup.py run
 .venv/bin/python scripts/data-pack.py run
 .venv/bin/python scripts/data-tokenize.py run

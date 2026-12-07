@@ -17,6 +17,26 @@ the mixture core and expert training.
 
 Not implemented: the RoPE base schedule (the base is fixed at 1,000,000).
 
+## Sampling documentation more often
+
+`--docs-share 0.02` takes that share of the training windows from the documents of `scripts/data-docs.py` (documentation and
+coding fundamentals) in the window's language. The rest is drawn from all documents as before, so the default 0 changes nothing.
+It needs shards with `.docs.npy` marks, is saved with the run (a resume must pass the same value) and applies to every stage.
+A window that starts in a short documentation document runs on into the next one, which can be code.
+
+Documentation tokens, measured by tokenizing `data/filtered/*/docs.parquet` before dedup, and the number of passes over them in
+the core schedule (3B tokens, equal language weights, so 750M per language; computed, not measured):
+
+| Language | Documentation tokens | Passes at 0.01 | at 0.02 | at 0.05 |
+|---|---|---|---|---|
+| go | 3.7 M | 2.0 | 4.0 | 10.0 |
+| python | 8.5 M | 0.9 | 1.8 | 4.4 |
+| rust | 5.6 M | 1.3 | 2.7 | 6.7 |
+| typescript | 1.7 M | 4.5 | 9.0 | 22.5 |
+
+No value is recommended by measurement. 0.02 is a starting guess. Judging it needs an eval on prose or concepts, which does not
+exist yet (the eval split is code only).
+
 ## Memory check (2026-12-07, RTX 4070 Laptop)
 
 ```
@@ -74,6 +94,7 @@ token count. Differences between languages are not a quality ranking: each langu
 
 ## Not tested yet
 
+- A training run with `--docs-share`, and the resume check since the option was added (loader and trainer changed).
 - Resume inside the 128k stage (activation offload) or with the `small`, `base` or `large` presets.
 - Expert training (`--freeze-core`, `--init-from`).
 - A real SIGTERM from the idle runner (the check uses `--stop-after`, which sets the same stop flag).

@@ -45,7 +45,7 @@ class NonCodeRules(unittest.TestCase):
         self.assertIsNone(nonCodeReason("<TSettings>value;", "cast.ts"))
 
     def testDocumentLicensesDoNotWidenTheStackAllowlist(self) -> None:
-        self.assertFalse({"CC-BY-3.0", "CC-BY-4.0", "PSF-2.0"} & ALLOWED_LICENSES)
+        self.assertFalse({"CC-BY-2.5-CA", "CC-BY-3.0", "CC-BY-4.0", "PSF-2.0"} & ALLOWED_LICENSES)
         self.assertTrue(all(set(source.licenses) <= DOC_LICENSES for source in docs.SOURCES))
 
 
@@ -73,6 +73,13 @@ class DocumentImport(unittest.TestCase):
         text, stats = self.resolve("{{#include ../../secret.txt}}")
         self.assertNotIn("outside", text)
         self.assertEqual(stats["unresolvedIncludes"], 1)
+
+    def testGeneralPagesAreSpreadOverTheLanguages(self) -> None:
+        general = next(source for source in docs.SOURCES if source.language == docs.GENERAL)
+        chosen = [docs.languageOf(general, f"page-{number}.md") for number in range(100)]
+        self.assertEqual(set(chosen), set(docs.LANGUAGES))
+        self.assertEqual(chosen, [docs.languageOf(general, f"page-{number}.md") for number in range(100)])
+        self.assertNotIn(docs.GENERAL, docs.LANGUAGES)
 
     def testPepWording(self) -> None:
         self.assertTrue(docs.publicDomainPep("This document is placed in the public\ndomain."))

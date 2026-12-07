@@ -114,7 +114,30 @@ Measured with `check`:
 | TypeScript | handbook, Google style guide | 2.1 M | 0.01% |
 
 Dropped: 34 PEPs for license wording, 81 near-empty pages, 1 generated page, 1 page with a private key block.
-This is very little text. With uniform sampling it is unlikely to change the model measurably (judgement, not tested); giving documentation a higher sampling weight would be a separate change in the loader.
+This is very little text. With uniform sampling it is unlikely to change the model measurably (judgement, not tested); `train.py --docs-share` samples it more often (`training.md`).
+
+## Added: coding fundamentals (2026-12-07)
+
+21 more entries in `SOURCES`, same importer, same filters, train split only. Licenses were read from the license file or README of each
+repository on that day; commits and holders are in [attribution.md](attribution.md). Source, version and opt-out handling are as above.
+
+| topic | sources (license) |
+|---|---|
+| algorithms and data structures | OpenDSA (MIT), Open Data Structures (CC BY 2.5 CA), TheAlgorithms Python, Rust, Go, TypeScript (MIT) |
+| design and architecture | The Architecture of Open Source Applications (CC BY 3.0), 500 Lines or Less (CC BY 3.0, code MIT), System Design Primer (CC BY 4.0), 12-factor (MIT) |
+| engineering practice and APIs | Google eng-practices (CC BY 3.0), Microsoft engineering playbook (CC BY 4.0, code MIT), Google AIP (CC BY 4.0, code Apache 2.0), Microsoft API guidelines (CC BY 4.0) |
+| testing, concurrency, idioms | Learn Go with Tests (MIT), go-patterns (Apache 2.0), Comprehensive Rust (CC BY 4.0, code Apache 2.0), async book (MIT), TypeScript Deep Dive (CC BY 4.0), clean-code TypeScript and Python (MIT) |
+
+- **License rule:** CC BY 2.5 Canada was added to `DOC_LICENSES` for Open Data Structures. Its `COPYING` names `latex/` and `java/ods/`; only `latex/` is taken.
+- **General sources** (no programming language) are spread over the four languages, one language per file, by a hash of the path. Their documents carry that language's tag although the text may not be about it.
+- **Raw markup:** LaTeX and RST are taken as they are. Code that a build step would pull into Open Data Structures and OpenDSA is missing.
+- **Rejected:** rust-unofficial/patterns (MPL-2.0 is not on the allowlist), faif/python-patterns (no license file), a CC BY-SA engineering handbook, a CC BY-NC-SA data structures book, another CC BY-SA book.
+- **Not taken:** Jeff Erickson's Algorithms (reported as CC BY 4.0, but no text source was found; not verified).
+- **Gap:** no dedicated security source.
+
+Measured with `import`: 5,331 files and 24.9 M characters added, 7.6 M of them TheAlgorithms code. All entries of `SOURCES` together are 69.3 M
+characters. Part of the TheAlgorithms code is probably in the Stack already; dedup removes exact copies only. Token counts are not measured until
+the shards are rebuilt. The effect on the model is untested.
 
 ## Still not verified
 

@@ -42,3 +42,52 @@ Decision: the data is finalised before pretraining begins, so the best sources a
 | Synthetic data from another model | targeted examples | hosted model terms mostly forbid training on outputs | prefer a local open-weight model |
 
 Order: (1) official documentation for the four languages, (2) model-rated quality filter (`docs/plan.md`, "Model-rated data quality"), (3) Stack v2 only on evidence. Judging any of these needs the eval harness, at least its per-language perplexity part, so that is built before the final data decision.
+
+## Documentation and educational text: license check
+
+Checked on 2026-12-07 by web search restricted to the official sites and repositories (a "primary" entry means the official page or license text turned up in the results; it is not a legal opinion). Rule for this project: MIT-licensed code, weights possibly published. Allowed: public domain, CC0, MIT, BSD, Apache-2.0, and CC BY with attribution kept in a list for the model card (how attribution applies to weights is unsettled). Not allowed: share-alike (CC BY-SA), non-commercial (NC), no-derivatives (ND), and sites whose terms forbid scraping.
+
+| source | license found | evidence | use |
+|---|---|---|---|
+| Rust book, Rust by Example | Apache-2.0 or MIT, at your option | primary: `COPYRIGHT` of rust-lang/book, README of rust-by-example | yes |
+| Rust reference | Apache-2.0 and MIT shown by the repository | only the repository sidebar, license files not read | yes, after reading `LICENSE-*` |
+| Python docs | "Python Software Foundation License Version 2"; examples dual PSF v2 and Zero-Clause BSD from Python 3.8.6 | primary: docs.python.org/3/license.html | yes; take 3.8.6 or later for the code examples |
+| PEPs | PEP 12 and PEP 1: public domain or CC0-1.0-Universal, required for new PEPs | primary: peps.python.org (PEP 12, PEP 1) | yes for new PEPs; older PEPs used "public domain or Open Publication License", check each |
+| Go site and docs | content CC BY 4.0, code BSD ("exceptions noted case by case") | primary: go.dev/copyright; `golang/website` LICENSE is BSD-3-Clause | yes with attribution; Effective Go and Code Review Comments not individually checked |
+| TypeScript handbook | docs CC BY 4.0 (`LICENSE`), code MIT (`LICENSE-CODE`) | repository notice and the CC BY 4.0 text at `v2` | yes with attribution |
+| Google style guides | guides CC BY 3.0, code samples Apache-2.0 | README and `LICENSE` of google/styleguide; an earlier SourceForge "ShareAlike" label was wrong | yes with attribution; Go Code Review Comments and Effective Dart live elsewhere |
+| MDN | prose CC BY-SA 2.5 or later; code samples CC0 from 2010-08-20, MIT before | primary: MDN attribution page, which also says that since the 2020 platform change there is no way to tell which license a page needs | skip: prose is share-alike, and the code license cannot be told per page |
+| IETF RFCs | code components Revised BSD; no right to derivative works of the text outside the IETF process | Trust Legal Provisions and FAQ; an earlier search summary claiming CC BY 4.0 for the text was not supported | RFC code components only, not the prose |
+| W3Schools | owned by W3Schools; its terms list scraping and crawling as prohibited, and mass, verbatim or commercial copying as not allowed | terms page and campus terms | no |
+| Open Guide to Data Structures and Algorithms | CC BY 4.0 | Open Textbook Library listing | yes with attribution; check the book's own page |
+| Open Data Structures (Morin) | listings disagree (CC BY-NC-ND, CC BY 2.5, CC BY) | Open Textbook Library, BCcampus, LibreTexts | no until the edition is checked at the source |
+| Think Data Structures (Downey) | CC BY-NC-SA | Open Textbook Library | no |
+| MIT OpenCourseWare, Wikipedia, Stack Overflow | CC BY-NC-SA, CC BY-SA, CC BY-SA | known from memory, not re-checked here | no |
+
+## More sources found
+
+- **Markdown and docs inside the Stack.** The Stack v1 language list includes Markdown (partial list seen, not the full file). The dataset card's rule is that a file is included if at least one repository containing it has a permissive license, which is weaker than the project rule (every detected license must be on `ALLOWED_LICENSES`). The existing filter already applies the stricter rule, so a markdown pass over the same dataset uses the same allowlist. The card notes that the license detector can misclassify, and the v1.0 paper's permissive list still contained MPL-2.0 and EPL-1.0 (v1.1 removed weak copyleft), so the allowlist must be checked against the folder actually downloaded. Not done yet; needs a second download of the markdown folder and a quality check of what it holds.
+- **Common Pile v0.1** (arXiv 2506.05209): about 8 TB of public-domain and openly licensed text from 30 sources, including code, papers, books and educational resources, with the collection and processing code released. "Openly licensed" follows the Open Definition 2.1, which permits share-alike licenses, so it can contain content that this project excludes. Use only after filtering by license per source. Not looked at in detail.
+- **Textbooks:** the Open Textbook Library is a catalogue with per-book licenses; only CC BY and public-domain books qualify.
+
+## Second pass (2026-12-07)
+
+- Rust: the project is dual Apache-2.0/MIT, and the Rustonomicon and the Rust specification repositories ship `LICENSE-APACHE` and `LICENSE-MIT`. The reference was seen only through a mirror. Rust API guidelines and RFCs not found.
+- Go: go.dev/copyright covers the whole site (CC BY 4.0 content, BSD code), so Effective Go is presumably covered, but no result names it. Code Review Comments is a wiki and was not found. Go by Example: CC BY 3.0 only via a derivative project's note. Tour of Go: the repository code is BSD, lesson text not confirmed.
+- Older PEPs: before the CC0 rule, PEP 1 allowed "public domain or Open Publication License", so some old PEPs carry the OPL. PEP 8 is public domain. Take only PEPs whose text says public domain or CC0.
+- Exercism Go track: MIT (mirror shows it). The Algorithms: not found.
+
+### Third pass: from the repositories (gh api and a clone of python/peps)
+
+- Rust reference, API guidelines, RFCs, book: `LICENSE-APACHE` and `LICENSE-MIT` in each repository (the book also has `COPYRIGHT`). Dual Apache-2.0/MIT.
+- `golang/website` and `golang/tour`: BSD-3-Clause `LICENSE` only; the CC BY 4.0 content grant is the go.dev/copyright page, not a file.
+- Go by Example (mmcgrana/gobyexample): README says CC BY 3.0, copyright Mark McGranaghan. Attribution needed.
+- google/styleguide README: guides CC BY 3.0, code samples Apache-2.0.
+- TheAlgorithms/Python: MIT.
+- python/peps (748 `pep-*.rst` files): 6 files name the Open Publication License (exclude); 36 carry neither public domain, CC0 nor Open Publication wording (exclude until read). The rest are usable.
+
+## Still not verified
+
+- Effective Go page text and Go Code Review Comments (a wiki, not found through the API); the Tour lesson text.
+- The Stack's full language list, and whether its markdown files are worth the download.
+- How attribution under CC BY applies to model weights. Keep a list of CC BY sources from the start.

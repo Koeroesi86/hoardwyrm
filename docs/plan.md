@@ -204,6 +204,25 @@ Cautions:
 - Do not train on another hosted model's outputs unless its terms allow it.
 - Fine-tuning from this loop uses the GPU, so it must fit the idle-runner schedule.
 
+## Base-model improvements: more data kinds and methods (later stage; not committed)
+
+Judgement, not measured. Adds to the data-side list and the model-side items already in this plan; each is judged by the eval (step 5).
+
+More kinds of data:
+- **Execution-verified synthetic data.** A model writes a function and tests, they are run, and only what passes is kept. Compilers and test runners label the data for free. Use a local open-weight model, per the terms caution in "Model-rated data quality".
+- **Code paired with its explanation.** Docstrings, comments, README sections and commit messages next to the code they describe, trained as code-to-description pairs on purpose. The base for the "understanding and review" work.
+- **Type and compiler information.** Compiler errors with their fixes and signatures next to usage; Rust and Go diagnostics are informative. Needs a sandboxed build step, which is real work.
+- **Long-context synthetic tasks.** Retrieval, cross-file lookup and "find the definition" over the packed repositories (`docs/data-pack.md`). Answers come from the data, so they are cheap to build, and the long-context eval needs them anyway.
+
+Methods:
+- **Repeat data on purpose.** Rust has about 2B train tokens (measured, `data/shards/manifest.json`). A few epochs (roughly up to 4, a rule of thumb) usually cost little quality; test with a small proxy run.
+- **Initialise from an existing small open model.** Saves compute, but breaks the "from scratch" claim, needs matching license and tokenizer, and our hybrid attention differs. Not planned unless the claim is dropped.
+- **Distillation from a larger open model during pretraining**, not only post-training. Strong for small models, but needs GPU time and a license check.
+- **Curriculum inside each language** (easy and short files first). Expected effect is small; not known to be measured for code.
+- **Tokenizer fit.** Go is the weakest at 3.01 bytes per token (measured, `docs/tokenizer.md`); a retrain with more Go-specific merges could help, and a retrain is needed anyway before adding languages.
+
+Priority: execution-verified synthetic data and the long-context synthetic tasks first (they reuse packed repositories and local test runners), then the repeated-epoch proxy test.
+
 ## Understanding and review (not committed)
 
 Ways to improve code understanding ("what does this function do", "does it fit the goal") beyond more pretraining data. All are design judgements, not measurements, and a 100-170M model will stay limited at judging fit. Nothing here is adopted until the eval harness (step 5) can measure it.

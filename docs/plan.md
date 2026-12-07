@@ -160,6 +160,27 @@ Idea: use a language model to rate a sample of the training files, then apply th
 - **Gate**: needs the eval harness first (step 5). Order: harness, small labelled sample, classifier, then a short A/B run on filtered against unfiltered data. Without per-language perplexity and pass@1 there is no way to tell whether the filter helped or removed useful data.
 - Overlaps with the quality-scoring item under Optimizations and improvements; this is the concrete plan for it.
 
+## Data-side quality improvements (before core training; not committed)
+
+Judgement, not measured. Each item is judged by the per-language perplexity eval (step 5), which comes first. Overlaps with the "Model-rated data quality" section and item 8 of step 2.
+
+Cheap, before training:
+1. **Near-duplicate removal (MinHash).** Exact-hash dedup is done; near-dedup was skipped because the Stack is already near-deduplicated. Vendored libraries and lightly edited forks may still repeat across repositories. First measure the near-duplicate share on a sample; if it is high, this is the best single data fix.
+2. **Anneal on the best data.** Put the highest-quality files (starred repositories, files with tests, official docs) in the last 10-20% of training, with a decaying learning rate.
+3. **Per-file quality score from existing signals.** Stars, test presence, resolved import link and file length are already in the packed data. A cheap score without a model can set sampling weights.
+4. **Contamination checks.** The prompt-text check and the final 13-gram check against the finished data are still open (`docs/data-filter.md`). Benchmark results are not trustworthy without them.
+
+Medium effort:
+5. **Quality classifier** trained on model-rated samples (see "Model-rated data quality"). Needs the eval harness first.
+6. **Mixture tuning.** Language balance, FIM rate (0.5 per file now), and the ratio of long to short documents are guesses. Test them with short proxy runs.
+7. **Test-aware samples.** Tests already sit next to their source. Add a share of FIM spans that fill in a test body (see "FIM variant").
+
+Bigger bets, only with evidence:
+8. **Newer code** (Stack v2) if the eval shows weakness on recent language features.
+9. **Commits and diffs** for edit and review skills.
+
+Order: eval harness (perplexity part), near-duplicate sample check, then items 2-4 and 6, then 5, and 8-9 only on evidence. Anything that changes the data means re-running filter, dedup, pack and tokenize.
+
 ## Understanding and review (not committed)
 
 Ways to improve code understanding ("what does this function do", "does it fit the goal") beyond more pretraining data. All are design judgements, not measurements, and a 100-170M model will stay limited at judging fit. Nothing here is adopted until the eval harness (step 5) can measure it.

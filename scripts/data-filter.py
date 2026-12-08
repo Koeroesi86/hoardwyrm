@@ -22,12 +22,12 @@ import signal
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from fnmatch import fnmatch
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from benchmarks import BENCHMARK_SOURCES, fetchRows, textFields
 from filters import ALLOWED_LICENSES, BenchmarkIndex, benchmarkLines, contentDropReason, contentHash, dropReason, isEvalRepo, redact
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,41 +47,15 @@ SCHEMA = pa.schema(
         ("contentHash", pa.string()), ("content", pa.string()),
     ]
 )
-# (source name, dataset repo, file patterns). The tasks are only used to find and drop copies; they are not redistributed.
-BENCHMARK_SOURCES = [
-    ("humaneval", "openai/openai_humaneval", ["openai_humaneval/*.parquet"]),
-    ("mbpp", "google-research-datasets/mbpp", ["full/*.parquet"]),
-    ("humaneval-plus", "evalplus/humanevalplus", ["data/*.parquet"]),
-    ("mbpp-plus", "evalplus/mbppplus", ["data/*.parquet"]),
-    ("bigcodebench", "bigcode/bigcodebench", ["data/v0.1.4-*.parquet"]),
-    *(
-        (f"multipl-e-{kind}-{lang}", "nuprl/MultiPL-E", [f"{kind}-{lang}/*.parquet"])
-        for kind in ("humaneval", "mbpp")
-        for lang in ("ts", "rs", "go")
-    ),
-]
-
 index: BenchmarkIndex | None = None
 
 
-def textsOf(record: dict) -> str:
-    """All text of one benchmark row: strings and lists of strings, whatever the column names are."""
-    return "\n".join(
-        part for value in record.values() for part in ([value] if isinstance(value, str) else value if isinstance(value, list) else [])
-        if isinstance(part, str)
-    )
-
-
 def fetchBenchmarks(args: argparse.Namespace) -> None:
-    from huggingface_hub import HfApi, hf_hub_download
-
-    api = HfApi()
     items = []
     for source, repo, patterns in BENCHMARK_SOURCES:
-        names = [name for name in api.list_repo_files(repo, repo_type="dataset") if any(fnmatch(name, pattern) for pattern in patterns)]
-        rows = [row for name in names for row in pq.read_table(hf_hub_download(repo, name, repo_type="dataset")).to_pylist()]
-        items += [{"source": source, "id": f"{source}-{number}", "lines": sorted(benchmarkLines(textsOf(row)))} for number, row in enumerate(rows)]
-        print(f"{source}: {len(rows)} tasks from {len(names)} file(s)")
+        rows, files = fetchRows(repo, patterns)
+        items += [{"source": source, "id": f"{source}-{number}", "lines": sorted(benchmarkLines("\n".join(textFields(row).values())))} for number, row in enumerate(rows)]
+        print(f"{source}: {len(rows)} tasks from {files} file(s)")
     BENCHMARKS.parent.mkdir(parents=True, exist_ok=True)
     BENCHMARKS.write_text("\n".join(json.dumps(item) for item in items) + "\n")
     usable = BenchmarkIndex(items)

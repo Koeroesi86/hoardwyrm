@@ -13,6 +13,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+from benchmarks import NGRAM_WORDS, NgramIndex, textFields  # noqa: E402
 from filters import ALLOWED_LICENSES, DOC_LICENSES, contentDropReason, nonCodeReason  # noqa: E402
 
 
@@ -96,6 +97,31 @@ class DedupBlocking(unittest.TestCase):
         table = pa.table({"repo": ["a/b", "openai/human-eval", "c/d", "e/f"], "path": ["x.ts", "y.ts", "v.ts", "z.py"], "content": [CODE, LFS, QT, LFS]})
         found = [dedup.BLOCK_REASONS[code] for code in dedup.blockCodes(table)]
         self.assertEqual(found, ["", "benchmark-repo", "xml-in-ts", "git-lfs-pointer"])
+
+
+class Contamination(unittest.TestCase):
+    PROMPT = "def total(values):\n    Return the sum of every number in the given list, skipping the ones that are negative or missing.\n"
+    ITEMS = [{"id": "bench:1", "fields": {"prompt": PROMPT, "entry": "total"}}, {"id": "bench:2", "fields": {"prompt": "too short"}}]
+
+    def testReformattedCopyIsFound(self) -> None:
+        matches = NgramIndex(self.ITEMS).matches("// header\n" + self.PROMPT.upper().replace(" ", "\n\t"))
+        self.assertEqual([(name, shared == total) for name, shared, total, _ in matches], [("bench:1", True)])
+
+    def testShorterOverlapIsNotFound(self) -> None:
+        words = self.PROMPT.split()[: NGRAM_WORDS - 1]
+        self.assertEqual(NgramIndex(self.ITEMS).matches(" ".join([*words, "unrelated"])), [])
+
+    def testBoilerplateAndShortTasks(self) -> None:
+        shared = [{"id": f"bench:{number}", "fields": {"prompt": self.PROMPT}} for number in range(13)]
+        self.assertEqual(NgramIndex(shared).matches(self.PROMPT), [])
+        self.assertEqual(NgramIndex(self.ITEMS).unchecked, ["bench:2"])
+
+    def testDataLiteralsAreIgnored(self) -> None:
+        primes = "[2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]"
+        self.assertEqual(NgramIndex([{"id": "bench:3", "fields": {"tests": primes}}]).matches(primes), [])
+
+    def testTextFields(self) -> None:
+        self.assertEqual(textFields({"id": 3, "code": "x", "tests": ["a", 1, "b"]}), {"id": "", "code": "x", "tests": "a\nb"})
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ Prerequisite **[you]**: HF token, accept the dataset terms, `hf auth login`. Che
 
 1. **Download** (done, script tested): `scripts/data-download.py` fetches only the four language folders (293 files, 57.33 GB) to `data/raw-stack/`, resumable, SHA-256 checked, default limit 2 MB/s (about 8 h for everything; raise with `--limit-mb-per-s`). Run it in the background [you start it, me the script].
 2. **Filter** (done, tested on one Rust shard): `scripts/data-filter.py run`, details and measured drop shares in `docs/data-filter.md`. Run `data-filter.py benchmarks` once first [you run it, or me].
-3. **Dedup** (done: `scripts/data-dedup.py`, see `docs/data-dedup.md`; the benchmark-repository drop is applied there. Still open: a prompt-text leakage check and a final 13-gram contamination check against the finished data, see `docs/data-filter.md`) [me]: the dataset is already near-deduplicated, so add only exact hash dedup across languages plus MinHash on the final sample if cheap. Hold out eval files by repo (hash of repo name), not by file, so no repo straddles train and eval.
+3. **Dedup** (done: `scripts/data-dedup.py`, see `docs/data-dedup.md`; the benchmark-repository drop is applied there. The prompt-text and 13-gram contamination checks are done, see `docs/contamination.md`) [me]: the dataset is already near-deduplicated, so add only exact hash dedup across languages plus MinHash on the final sample if cheap. Hold out eval files by repo (hash of repo name), not by file, so no repo straddles train and eval.
 4. **Repo grouping and packing** [me]: group files by repo, order by dependency (imports first) or by path as a fallback, join with file-path markers into long documents. Output two sets: short docs (4k-32k) and long repo-level docs (up to 128k).
 5. **FIM transform** [me]: apply with probability 0.5 at document level, PSM format with the tokenizer's FIM tokens, split at random character or line spans.
 6. **Tokenize and shard** [me]: tokenize with `tokenizer/tokenizer.json`, prefix each document with its `<|lang:NAME|>` tag, write uint16 binary shards (vocab fits 16 bits) with an index, plus a manifest of token counts per language and set.
@@ -168,7 +168,7 @@ Cheap, before training:
 1. **Near-duplicate removal (MinHash).** Exact-hash dedup is done; near-dedup was skipped because the Stack is already near-deduplicated. Vendored libraries and lightly edited forks may still repeat across repositories. Measured 2026-12-07: under 0.4% of the text in every language, so not worth doing (`docs/data-dedup.md`).
 2. **Anneal on the best data.** Put the highest-quality files (starred repositories, files with tests, official docs) in the last 10-20% of training, with a decaying learning rate.
 3. **Quality score from existing signals** (done as `train.py --quality-share`, off by default, `docs/training.md`): repository stars, test presence and resolved import links pick a pool that is sampled more often. File length is not used. The effect is not measured.
-4. **Contamination checks.** The prompt-text check and the final 13-gram check against the finished data are still open (`docs/data-filter.md`). Benchmark results are not trustworthy without them.
+4. **Contamination checks** (done, `docs/contamination.md`): HumanEval and MultiPL-E HumanEval show no copied prompt. MBPP has copies; exclude those tasks before using it.
 
 Medium effort:
 5. **Quality classifier** trained on model-rated samples (see "Model-rated data quality"). Needs the eval harness first.

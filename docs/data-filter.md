@@ -57,7 +57,7 @@ The filter's stats only count benchmark drops, so the raw shards 00002-00004 wer
 - Decision: keep the 3-line and 40% rule. Wrongly dropping a few files costs nothing against 12 million kept; missing real copies would distort the eval. The weak spot is short MBPP items.
 - Follow-ups made: the `BENCHMARK_REPOS` rule (step 3b) and a per-shard audit log, `<shard>.benchmark-drops.jsonl` (reason, repo, path, best three matched items with shared and total lines), written only when a shard had benchmark drops.
 - Not applied to the existing output: the filtered Go, Python, Rust and TypeScript shards were made before the repository rule and the audit log. Apply the repository rule at the dedup stage (drop those repositories from `data/filtered`) instead of re-running the filter, or re-run if audit logs are wanted for all shards. Checked on shard 00002 only: the benchmark drops move from 6 to 3 plus 3 repository drops, and the kept count is unchanged (84,236).
-- Still to do (dedup stage): a second leakage signal on benchmark prompt text (docstrings and task descriptions), and a final 13-gram contamination check of the benchmarks against a sample of the finished training data.
+- Done 2026-12-08: the prompt-text check and the 13-gram check against the finished data (`contamination.md`). HumanEval and its MultiPL-E translations show no copied prompt; MBPP has copies that the line rule missed.
 
 ## Checks done
 

@@ -1,5 +1,6 @@
 """CPU checks for the eval and checkpoint tools: python tests/tools-test.py"""
 
+import argparse
 import importlib.util
 import sys
 import unittest
@@ -31,6 +32,16 @@ class ToolsTest(unittest.TestCase):
     def testCompletionIsCutAtTheFirstStop(self):
         self.assertEqual(cutAtStop("a\nprint(1)\ndef b", ["\ndef ", "\nprint"]), "a")
         self.assertEqual(program({"prompt": "p:", "tests": "t", "stop": ["#"]}, "body#rest"), "p:body\nt")
+
+    def testCheckRunsReferenceSolutionsAndReportsFailures(self):
+        evalPass = loadScript("eval-pass")
+        rows = [{"task_id": name, "prompt": "p:", "test": "t", "entry_point": "f", "canonical_solution": name} for name in ("good", "bad")]
+        ran = []
+        evalPass.requireRunner = lambda language, toolchains: None
+        evalPass.readTasks = lambda path: [evalPass.humanEvalTask(row) for row in rows]
+        evalPass.passes = lambda language, source, toolchains: ran.append(source) or "good" in source
+        self.assertEqual(evalPass.checkLanguage("python", argparse.Namespace(limit=None, toolchain=[])), ["bad"])
+        self.assertEqual(ran[0], "p:good\nt\ncheck(f)\n")
 
     def testSandboxHasNoNetworkAndOnlyTheWorkDirectoryIsWritable(self):
         command = sandboxCommand(Path("/some/dir"), "true", [])

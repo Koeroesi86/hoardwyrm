@@ -1,6 +1,7 @@
 # Evaluation tools
 
-Only `scripts/eval.py` without `--pool` has been run. The rest was written on 2026-12-08 and has not been run on a model yet.
+`scripts/eval.py` without `--pool` has been run. The rest was written on 2026-12-08; see the trial run at the end for what has been
+tried since.
 
 ## Perplexity: `scripts/eval.py`
 
@@ -17,8 +18,10 @@ every run while `data/packed`, `--tasks` and `--seq-len` stay the same, so a dat
 ## pass@1: `scripts/eval-pass.py`
 
 `fetch` downloads HumanEval and the TypeScript, Go and Rust translations of MultiPL-E into `data/benchmarks/tasks/`; `run`
-generates one greedy solution per task and runs its tests. The column names of MultiPL-E are assumed, not checked, so `fetch` may
-need a fix on first use.
+generates one greedy solution per task and runs its tests. `check` runs HumanEval's reference solutions the same way: they should
+all pass, so a failure points at the sandbox or the program building, not at a model. It covers Python only (the MultiPL-E files
+have no solutions) and has not been run in a real sandbox yet. The MultiPL-E columns the script reads (`name`, `prompt`, `tests`,
+`stop_tokens`) exist in the TypeScript, Go and Rust files (checked 2026-12-08).
 
 Generated code only runs inside bubblewrap (`scripts/hoardwyrm/sandbox.py`): no network, no home directory, a private `/tmp`,
 a time limit. There is no memory limit. Toolchains outside `/usr` are passed with `--toolchain`. `run` first checks a trivial
@@ -28,3 +31,21 @@ program per language, so a missing toolchain stops it instead of counting as fai
 
 There is no KV cache (`scripts/hoardwyrm/generate.py`): each new token re-runs the whole `--seq-len` buffer. Expect these evals to
 be slow (estimate, not measured). Try `--tasks` or `--limit` with a small number first.
+
+## Trial run on CPU (2026-12-08)
+
+To find bugs, not to measure quality: `s-smoke` (53M parameters, 50M training tokens), CPU build of PyTorch 2.15, the scripts'
+functions called from a temporary driver because the scripts themselves require CUDA.
+
+| Fill-in-the-middle, 10 tasks | go | python | rust | typescript |
+|---|---|---|---|---|
+| exact match | 0% | 0% | 0% | 0% |
+| loss of the true line | 3.40 | 5.25 | 4.54 | 3.96 |
+| `eval.py` loss, GPU run of 2026-12-07, for scale | 3.67 | 4.43 | 3.66 | 4.03 |
+
+The losses are in the range of the plain held-out loss (random weights give about 10.4), and the prompt layout matches
+`data-tokenize.py`. The completions are mostly wrong, often one repeated token.
+
+pass@1: `fetch` wrote 164 Python, 159 TypeScript, 154 Go and 156 Rust tasks, and programs were generated for 3 tasks per
+language. **They were not executed** (no bubblewrap there), so the sandbox, the toolchains and the test programs are still
+untested.

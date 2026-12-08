@@ -2,6 +2,7 @@
 """Greedy pass@1 on HumanEval (Python) and its MultiPL-E translations, running the solutions in a sandbox.
 
   python scripts/eval-pass.py fetch                     # once: writes data/benchmarks/tasks/<language>.jsonl
+  python scripts/eval-pass.py check                     # HumanEval's reference solutions must pass: tests the setup
   python scripts/eval-pass.py run --checkpoint checkpoints/<run>/step-XXXXXXXX.pt
 
 These tasks are for evaluation only: never train on them (scripts/self-train-data.py refuses them).
@@ -31,7 +32,8 @@ TOKENIZER = ROOT / "tokenizer" / "tokenizer.json"
 
 
 def humanEvalTask(row: dict) -> dict:
-    return {"id": row["task_id"], "prompt": row["prompt"], "tests": f"{row['test']}\ncheck({row['entry_point']})\n", "stop": PYTHON_STOPS}
+    tests = f"{row['test']}\ncheck({row['entry_point']})\n"
+    return {"id": row["task_id"], "prompt": row["prompt"], "tests": tests, "stop": PYTHON_STOPS, "solution": row["canonical_solution"]}
 
 
 def multiplETask(row: dict) -> dict:
@@ -64,6 +66,23 @@ def fetch(args: argparse.Namespace) -> None:
     TASKS.mkdir(parents=True, exist_ok=True)
     for language in args.languages:
         fetchLanguage(language)
+
+
+def checkLanguage(language: str, args: argparse.Namespace) -> list[str]:
+    """Run the reference solutions the way generated ones are run; returns the ids that fail."""
+    tasks = [task for task in readTasks(TASKS / f"{language}.jsonl") if "solution" in task][: args.limit]
+    if not tasks:
+        raise SystemExit(f"no reference solutions for {language}: only HumanEval (python) has them; run `fetch` again if its file is older than `check`")
+    requireRunner(language, args.toolchain)
+    failed = [task["id"] for task in tasks if not passes(language, program(task, task["solution"]), args.toolchain)]
+    print(f"{language}: {len(tasks) - len(failed)} of {len(tasks)} reference solutions pass", flush=True)
+    return failed
+
+
+def check(args: argparse.Namespace) -> None:
+    failed = [identifier for language in args.languages for identifier in checkLanguage(language, args)]
+    if failed:
+        raise SystemExit(f"failed: {' '.join(failed)}")
 
 
 def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, masks: dict, args: argparse.Namespace) -> bool:
@@ -110,16 +129,17 @@ def run(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
-    for name, handler in (("fetch", fetch), ("run", run)):
+    for name, handler, languages in (("fetch", fetch, list(SOURCES)), ("check", check, ["python"]), ("run", run, list(SOURCES))):
         command = commands.add_parser(name)
-        command.add_argument("--languages", nargs="+", choices=SOURCES, default=list(SOURCES))
+        command.add_argument("--languages", nargs="+", choices=SOURCES, default=languages)
         command.set_defaults(handler=handler)
+    for command in (commands.choices["check"], commands.choices["run"]):
+        command.add_argument("--limit", type=int, default=None, help="only the first N tasks per language")
+        command.add_argument("--toolchain", type=Path, nargs="+", default=[], help="toolchain directories outside /usr (their bin/ is added to PATH)")
     runner = commands.choices["run"]
     runner.add_argument("--checkpoint", type=Path, required=True)
-    runner.add_argument("--limit", type=int, default=None, help="only the first N tasks per language")
     runner.add_argument("--seq-len", dest="seqLen", type=int, default=2048)
     runner.add_argument("--max-new", dest="maxNew", type=int, default=384)
-    runner.add_argument("--toolchain", type=Path, nargs="+", default=[], help="toolchain directories outside /usr (their bin/ is added to PATH)")
     runner.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
     args.handler(args)

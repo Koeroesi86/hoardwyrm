@@ -43,9 +43,9 @@ Prerequisite: step 2 loader (can start in parallel using the 10k-file sample).
 6. Thermal safety: log clocks and temperature, sleep between steps above a threshold (for example 80 C), since the laptop GPU may throttle [me].
 7. Follow the idle-runner contract (README, Background training): checkpoint and exit 75 on SIGTERM, exit 0 only when finished, resume from the latest checkpoint [me].
 8. Pick `GPU_CLOCK_LIMIT`: measure speed and temperature at 3 or 4 caps with the probe, then set it in `.env` [you, sudoers rule and the value; me, the measurements].
-9. Verify the lock-screen idle detection while actually locked, and install the service [you start it, me the check].
+9. (screen-off detection verified, `docs/training.md`) Install the service [you start it, me the check].
 
-Done when: a 5-minute run on the sample data trains, is killed, resumes with an identical loss curve, and matches the probe's memory numbers; the idle runner starts and stops it on lock/unlock.
+Done when: a 5-minute run on the sample data trains, is killed, resumes with an identical loss curve, and matches the probe's memory numbers; the idle runner starts and stops it on screen off/on.
 
 ## Step 4: Core pretraining
 

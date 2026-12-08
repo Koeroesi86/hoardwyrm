@@ -127,6 +127,44 @@ attention, so expect little from it (estimate). One short run on a cool GPU, wit
 The peak is 0.65 GiB above the probe's (run 11) and leaves about 2.9 GiB free. The speed was still falling when the run stopped
 (cause not checked, thermal throttling is likely), so the sustained rate is unknown. The resume check with `--extras` passes.
 
+## Sustained speed, 4k stage (2026-12-08)
+
+```
+.venv/bin/python scripts/train.py --name soak --preset large --mixture --stop-after 1500
+.venv/bin/python scripts/train.py --name soak --preset large --mixture --resume --stop-after 1520
+nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.sm,power.draw --format=csv -l 30 > results/gpu-soak.csv
+```
+
+RTX 4070 Laptop, foreground run (the idle runner, and so its clock cap, was not used), about 70 minutes, 1,500
+steps (49M tokens).
+
+| Steps | Tokens/s (logged every 20 steps) |
+|---|---|
+| 20-340 | 12,500-14,000 |
+| 360-1080 | 9,800-12,000, mostly 10,300-10,700 |
+| 1100-1500 | 12,600-13,100 |
+
+Mean 11,900, median 12,500. Peak reserved 4.77 GiB. After the first minutes the GPU stayed at about 75 °C (highest 77 °C),
+mostly 1605 MHz and 54 W. The slow stretch is not explained by temperature or clock, which were the same just before it, nor
+by language. The cause was not checked. A checkpoint is 2.0 GB at this point.
+
+At 11,900 tokens/s the 4k stage of the `core` schedule (2.4B tokens) takes 56 hours. The 32k and 128k stages have no
+sustained measurement; the whole schedule is about 3.5 days of continuous running (estimate).
+
+The resume from step 1500 loaded and ran 20 steps. It was not compared with an uninterrupted run.
+
+## Idle runner with the real trainer (2026-12-08)
+
+```
+IDLE_MODE=screen-off TRAIN_COMMAND='.venv/bin/python scripts/train.py --name soak --preset large --mixture --resume' \
+  IDLE_MIN_SECONDS=30 scripts/idle-runner.sh
+```
+
+Started with the screen off, resumed from step 1520, capped the GPU clock at 600 MHz (the `GPU_CLOCK_LIMIT` in use), and on
+SIGTERM saved step 1592 within 2 seconds and removed the cap. Under the cap it logged 5,400-5,500 tokens/s (three log
+lines, about 6 minutes), less than half the uncapped rate. At that rate the `core` schedule needs about 7.5 days of screen-off
+time (estimate). A `SubprocPool unclean exit` warning from torch appeared at the stop; the checkpoint was written after it.
+
 ## Memory check (2026-12-07, RTX 4070 Laptop)
 
 ```
@@ -190,6 +228,6 @@ token count. Differences between languages are not a quality ranking: each langu
 - A training run with `--docs-share` or `--quality-share`.
 - A real training run with any optional feature above (they pass the resume check on the tiny preset), and every eval tool other than
   perplexity.
-- Resume inside the 128k stage (activation offload) or with the `small`, `base` or `large` presets.
+- Resume inside the 128k stage (activation offload). Exactness of a resume with the `small`, `base` or `large` presets.
 - Expert training (`--freeze-core`, `--init-from`).
-- A real SIGTERM from the idle runner (the check uses `--stop-after`, which sets the same stop flag).
+- The idle runner as a systemd service.

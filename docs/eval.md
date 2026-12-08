@@ -20,7 +20,7 @@ every run while `data/packed`, `--tasks` and `--seq-len` stay the same, so a dat
 `fetch` downloads HumanEval and the TypeScript, Go and Rust translations of MultiPL-E into `data/benchmarks/tasks/`; `run`
 generates one greedy solution per task and runs its tests. `check` runs HumanEval's reference solutions the same way: they should
 all pass, so a failure points at the sandbox or the program building, not at a model. It covers Python only (the MultiPL-E files
-have no solutions) and has not been run in a real sandbox yet. The MultiPL-E columns the script reads (`name`, `prompt`, `tests`,
+have no solutions). On 2026-12-08 all 164 passed on the training laptop. The MultiPL-E columns the script reads (`name`, `prompt`, `tests`,
 `stop_tokens`) exist in the TypeScript, Go and Rust files (checked 2026-12-08).
 
 Generated code only runs inside bubblewrap (`scripts/hoardwyrm/sandbox.py`): no network, no home directory, a private `/tmp`,
@@ -47,5 +47,9 @@ The losses are in the range of the plain held-out loss (random weights give abou
 `data-tokenize.py`. The completions are mostly wrong, often one repeated token.
 
 pass@1: `fetch` wrote 164 Python, 159 TypeScript, 154 Go and 156 Rust tasks, and programs were generated for 3 tasks per
-language. **They were not executed** (no bubblewrap there), so the sandbox, the toolchains and the test programs are still
-untested.
+language. **They were not executed** (no bubblewrap there). The `check` run above has since covered the sandbox and the Python
+test programs.
+
+On the GPU, `eval-pass.py run --checkpoint checkpoints/s-smoke/step-00001491.pt --languages python typescript rust
+--limit 5` (node 26 passed with `--toolchain`) then ran end to end: 0 of 5 solved in each language. The TypeScript and Rust
+toolchains work in the sandbox; their task test programs have no reference solutions to check them with. Go is not installed.

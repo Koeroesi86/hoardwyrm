@@ -17,13 +17,14 @@ setting() {
 }
 
 trainCommand="$(setting TRAIN_COMMAND '')"
-idleMode="$(setting IDLE_MODE locked)"
+idleMode="$(setting IDLE_MODE screen-off)"
 idleCommand="$(setting IDLE_COMMAND '')"
 idleMinSeconds="$(setting IDLE_MIN_SECONDS 300)"
 stopTimeout="$(setting STOP_TIMEOUT 180)"
 requireAc="$(setting REQUIRE_AC 1)"
 pollSeconds=10
 gpuPower="$root/scripts/gpu-power.sh"
+drmRoot="${DRM_ROOT:-/sys/class/drm}"
 # processes that always hold the GPU for the desktop: not a reason to stay out of the way
 ignoredGpuProcesses='kwin_wayland|Xwayland|plasmashell'
 
@@ -33,8 +34,22 @@ onAcPower() {
   [ "$requireAc" != 1 ] || grep -qx 1 /sys/class/power_supply/A*/online 2>/dev/null
 }
 
+displayLit() {
+  grep -qx enabled "$1/enabled" 2>/dev/null && grep -qx On "$1/dpms" 2>/dev/null
+}
+
+# every display is powered down; with no display state to read, assume someone is there
+screenOff() {
+  local connector
+  compgen -G "$drmRoot/card*-*/dpms" >/dev/null || return 1
+  for connector in "$drmRoot"/card*-*; do
+    ! displayLit "$connector" || return 1
+  done
+}
+
 screenIdle() {
   case "$idleMode" in
+    screen-off) screenOff ;;
     locked) [ "$(gdbus call --session --dest org.freedesktop.ScreenSaver --object-path /ScreenSaver --method org.freedesktop.ScreenSaver.GetActive 2>/dev/null)" = "(true,)" ] ;;
     logind) [ "$(loginctl show-session "$(loginctl list-sessions --no-legend | awk -v u="$USER" '$3 == u { print $1; exit }')" -p IdleHint --value 2>/dev/null)" = yes ] ;;
     command) [ -n "$idleCommand" ] && bash -c "$idleCommand" >/dev/null 2>&1 ;;

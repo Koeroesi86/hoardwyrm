@@ -190,7 +190,7 @@ Training is meant to run for weeks on the laptop without getting in the way. Thr
 
 "Free" means all of: on AC power (`REQUIRE_AC=1`), idle by `IDLE_MODE`, and no other program using the GPU (the KDE compositor is ignored).
 
-**Idle modes.** KDE Wayland here does not support `GetSessionIdleTime`, so the default `IDLE_MODE=locked` counts the machine as idle while the **screen is locked** (the `org.freedesktop.ScreenSaver` D-Bus interface, tested). `logind` uses the logind IdleHint (not verified to change on KDE), `command` runs your own `IDLE_COMMAND` (exit 0 = idle, for example a script reading input-device activity, which needs the `input` group), and `always` ignores activity.
+**Idle modes.** KDE Wayland here does not support `GetSessionIdleTime`, so the default `IDLE_MODE=screen-off` counts the machine as idle while **every display is powered down** (`dpms` and `enabled` under `/sys/class/drm`). Switching a monitor off with its own button may not change that state. `locked` counts it as idle while the screen is locked (the `org.freedesktop.ScreenSaver` D-Bus interface). `logind` uses the logind IdleHint (not verified to change on KDE), `command` runs your own `IDLE_COMMAND` (exit 0 = idle, for example a script reading input-device activity, which needs the `input` group), and `always` ignores activity.
 
 **Trainer contract** (`scripts/train.py` follows it): on SIGTERM finish the current step, write a checkpoint, and exit with a non-zero code (75); exit 0 only when training is finished, which stops the runner. On start, resume from the latest checkpoint.
 
@@ -218,7 +218,7 @@ Training is meant to run for weeks on the laptop without getting in the way. Thr
    The unit assumes the repo is at `~/Development/hoardwyrm`; edit the paths if you move it. To keep it running while you are logged out of the session, `loginctl enable-linger $USER` (not needed for the lock-screen mode, which needs a session).
 5. Check without starting anything: `scripts/idle-runner.sh status`.
 
-Tested here with a dummy trainer: it started after the idle period, received SIGTERM on activity, "checkpointed", and left no stray processes. The real trainer under the runner, the sudoers rule and the lock-screen detection while locked have not been tested.
+Tested here with a dummy trainer: it started after the idle period, received SIGTERM on activity, "checkpointed", and left no stray processes. With the real trainer and the screen turned off it started, applied the clock cap, saved a checkpoint on stop and removed the cap (2026-12-08, `docs/training.md`). The systemd service has not been tested.
 
 ## License and data policy
 

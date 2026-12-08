@@ -165,6 +165,15 @@ SIGTERM saved step 1592 within 2 seconds and removed the cap. Under the cap it l
 lines, about 6 minutes), less than half the uncapped rate. At that rate the `core` schedule needs about 7.5 days of screen-off
 time (estimate). A `SubprocPool unclean exit` warning from torch appeared at the stop; the checkpoint was written after it.
 
+## Resume inside the 128k stage (2026-12-08)
+
+```
+.venv/bin/python tests/resume-check.py --long
+```
+
+Large mixture, 4 steps at 128k with activation offload, a different expert each step. A run stopped after step 2 and resumed
+ends with weights identical to an uninterrupted run (largest difference 0.0), and every step's loss and gradient norm match.
+
 ## Memory check (2026-12-07, RTX 4070 Laptop)
 
 ```
@@ -228,6 +237,6 @@ token count. Differences between languages are not a quality ranking: each langu
 - A training run with `--docs-share` or `--quality-share`.
 - A real training run with any optional feature above (they pass the resume check on the tiny preset), and every eval tool other than
   perplexity.
-- Resume inside the 128k stage (activation offload). Exactness of a resume with the `small`, `base` or `large` presets.
+- Exactness of a resume with the `small` or `base` presets, or in the 32k stage.
 - Expert training (`--freeze-core`, `--init-from`).
 - The idle runner as a systemd service.

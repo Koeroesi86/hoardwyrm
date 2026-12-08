@@ -2,10 +2,13 @@
 
     python tests/resume-check.py
     python tests/resume-check.py --extras     # also the optional features
+    python tests/resume-check.py --long       # only the large mixture at 128k (activation offload)
 
 For a dense and a mixture model (tiny preset, 12 steps over two sequence lengths) it trains three times: straight through,
 straight through again (how much the GPU differs from itself), and stopped then resumed: after step 3 (inside the first
 sequence length) and after step 7 (inside the second). A failure names the first step whose loss or gradient norm differs.
+
+--long trains 4 steps at 128k and stops after step 2, changing expert every step.
 """
 
 import json
@@ -30,6 +33,10 @@ EXTRAS = {  # the optional training features, checked with --extras
     "compiled": ["--compile-blocks"],
     "adapters": [*MIXTURE, "--adapter-rank", "4"],
 }
+LONG = {  # later flags override BASE
+    "long": ["--preset", "large", "--mixture", "--schedule", "memory", "--total-tokens", "524288", "--language-block", "1"],
+}
+LONG_STOPS = (2,)
 
 
 def train(runDir: Path, extra: list[str], expected: int) -> None:
@@ -73,17 +80,26 @@ def checkResume(label: str, extra: list[str], straight: Path, noise: float, stop
     return passed
 
 
-def check(label: str, extra: list[str], root: Path) -> bool:
+def check(label: str, extra: list[str], root: Path, stops: tuple[int, ...]) -> bool:
     straight, again = (root / f"{label}-{name}" for name in ("straight", "again"))
     train(straight, extra, 0)
     train(again, extra, 0)
     noise = largestDifference(weights(straight), weights(again))
-    return all([checkResume(label, extra, straight, noise, stop) for stop in STOPS])
+    return all([checkResume(label, extra, straight, noise, stop) for stop in stops])
+
+
+def selected() -> tuple[dict[str, list[str]], tuple[int, ...]]:
+    if "--long" in sys.argv:
+        return LONG, LONG_STOPS
+    return {**MODELS, **(EXTRAS if "--extras" in sys.argv else {})}, STOPS
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory() as directory:
-        results = [check(label, extra, Path(directory)) for label, extra in {**MODELS, **(EXTRAS if "--extras" in sys.argv else {})}.items()]
+    cases, stops = selected()
+    # not the system temp directory: it can be RAM-backed, and the large checkpoints take gigabytes
+    (ROOT / "checkpoints").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / "checkpoints", prefix="resume-check-") as directory:
+        results = [check(label, extra, Path(directory), stops) for label, extra in cases.items()]
     sys.exit(0 if all(results) else 1)
 
 

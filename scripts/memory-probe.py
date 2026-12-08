@@ -185,6 +185,9 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--offload-activations", dest="offloadActivations", action="store_true", help="keep checkpointed layer inputs in pinned CPU RAM")
     parser.add_argument("--peak-report", dest="peakReport", action="store_true", help="record one step and list what is live at the allocation peak (first --seq-lens value only; use --layers 4 for a quick run)")
     parser.add_argument("--no-checkpointing", dest="noCheckpointing", action="store_true", help="disable gradient checkpointing (for comparison)")
+    parser.add_argument("--adapter-rank", dest="adapterRank", type=int, default=0, help="attention adapters in each expert (needs --experts)")
+    parser.add_argument("--mtp-heads", dest="mtpHeads", type=int, default=0, help="extra future-token heads")
+    parser.add_argument("--compile-blocks", dest="compileBlocks", action="store_true", help="torch.compile every block")
     parser.add_argument("--output", type=Path, default=None, help="JSON results path (default: results/probe-<timestamp>.json)")
     return parser.parse_args()
 
@@ -211,6 +214,9 @@ def buildConfig(args: argparse.Namespace) -> ModelConfig:
         mlpChunk=args.mlpChunk,
         lossChunk=args.lossChunk,
         checkpointing=not args.noCheckpointing,
+        adapterRank=args.adapterRank,
+        mtpHeads=args.mtpHeads,
+        compileBlocks=args.compileBlocks,
     )
 
 

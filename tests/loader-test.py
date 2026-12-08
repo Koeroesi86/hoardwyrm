@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from hoardwyrm.loader import LanguageStream, TrainSampler, evalWindows
+from hoardwyrm.loader import SIGNALS, LanguageStream, TrainSampler, evalWindows, qualityMarks
 
 TAG = 9
 
@@ -98,6 +98,28 @@ class LoaderTest(unittest.TestCase):
     def testDocsShareWithoutMarksIsRejected(self):
         with self.assertRaisesRegex(ValueError, "rebuild the shards"):
             TrainSampler(self.root, {"go": 1}, seqLen=16, docsShare=0.1)
+
+    def qualityRoot(self) -> Path:
+        """A plain, a good and a documentation document; tokens 500-899 are the good one, 900 on documentation."""
+        directory = self.root / "quality" / "go"
+        writeShard(directory, "train-pack-00000", [400, 400, 400])
+        markDocs(directory, "train-pack-00000", [False, False, True])
+        np.save(directory / "train-pack-00000.signals.npy", np.array([(99, False, True), (10, True, False), (0, False, False)], dtype=SIGNALS))
+        return self.root / "quality"
+
+    def testQualityNeedsStarsAndTests(self):
+        np.save(self.root / "go" / "train-pack-00000.signals.npy", np.array([(10, True, False), (9, True, True), (99, False, True), (50, True, True)], dtype=SIGNALS))
+        self.assertEqual(qualityMarks(self.root / "go" / "train-pack-00000.bin").tolist(), [True, False, False, True])
+
+    def testQualityAndDocsSharesAddUp(self):
+        sampler = TrainSampler(self.qualityRoot(), {"go": 1}, seqLen=16, docsShare=0.25, qualityShare=0.75)
+        firsts = [int(sampler.sample(step)[1][1]) for step in range(400)]
+        self.assertEqual([token for token in firsts if token < 500], [])
+        self.assertAlmostEqual(sum(token >= 900 for token in firsts) / 400, 0.25, delta=0.08)
+
+    def testQualityShareWithoutSignalsIsRejected(self):
+        with self.assertRaisesRegex(ValueError, "rebuild the shards"):
+            TrainSampler(self.root, {"go": 1}, seqLen=16, qualityShare=0.1)
 
     def testEvalWindowsAreFixed(self):
         stream = LanguageStream(self.root / "go", "eval", seqLen=16)

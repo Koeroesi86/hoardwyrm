@@ -2,7 +2,8 @@
 
 Input: data/packed (scripts/data-pack.py). Output: data/shards/<language>/<split>-<pack>.bin (uint16 token ids) and
 <split>-<pack>.idx.npy (int64 document start offsets, one more entry than documents), <split>-<pack>.docs.npy (one bool per
-document: from scripts/data-docs.py), plus a stats json per shard.
+document: from scripts/data-docs.py), <split>-<pack>.signals.npy (stars, tests and resolved links of each document's repository,
+for the loader's quality pool), plus a stats json per shard.
 
 Document format (one repository, or one run of consecutive files of a repository that does not fit the window):
 
@@ -30,6 +31,9 @@ from pathlib import Path
 import numpy as np
 import pyarrow.parquet as pq
 from tokenizers import Tokenizer
+
+from hoardwyrm.loader import SIGNALS, qualityMarks
+from packing import TEST
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "data" / "packed"
@@ -120,15 +124,17 @@ def tokenizeShard(pack: Path) -> dict[str, int]:
         for row in rows
     ]
     encoded = [encoding.ids for encoding in tokenizer.encode_batch(segments, add_special_tokens=False)]
-    outputs: dict[str, tuple[list[np.ndarray], list[int], list[bool]]] = {"train": ([], [], []), "eval": ([], [], [])}
+    outputs: dict[str, tuple[list[np.ndarray], list[int], list[bool], list[tuple]]] = {"train": ([], [], [], []), "eval": ([], [], [], [])}
     for row, repoPlans in zip(rows, plans):
-        chunks, offsets, docs = outputs[row["split"]]
+        chunks, offsets, docs, signals = outputs[row["split"]]
+        repoSignals = (row["stars"], TEST in row["kinds"], row["linked"])
         for document in splitDocument(row["language"], [assemble(plan, encoded) for plan in repoPlans], counter):
             chunks.append(np.asarray(document, dtype=np.uint16))
             offsets.append(len(document))
             docs.append(row["repo"].startswith(DOCS_REPO_PREFIX))
+            signals.append(repoSignals)
     stats = {split: writeSplit(pack, split, *outputs[split]) for split in outputs}
-    counter["docsTokens"] = sum(length for _, lengths, docs in outputs.values() for length, isDoc in zip(lengths, docs) if isDoc)
+    counter["docsTokens"] = sum(length for _, lengths, docs, _ in outputs.values() for length, isDoc in zip(lengths, docs) if isDoc)
     return {**counter, **{f"{split}Tokens": value["tokens"] for split, value in stats.items()}, **{f"{split}Docs": value["docs"] for split, value in stats.items()}}
 
 
@@ -149,7 +155,7 @@ def splitDocument(language: str, files: list[list[int]], counter: Counter[str]) 
     return [*documents, [tag, *current, SPECIAL["eos"]]] if current else documents
 
 
-def writeSplit(pack: Path, split: str, chunks: list[np.ndarray], lengths: list[int], docs: list[bool]) -> dict[str, int]:
+def writeSplit(pack: Path, split: str, chunks: list[np.ndarray], lengths: list[int], docs: list[bool], signals: list[tuple]) -> dict[str, int]:
     language = pack.parent.name
     target = OUT / language
     target.mkdir(parents=True, exist_ok=True)
@@ -158,6 +164,7 @@ def writeSplit(pack: Path, split: str, chunks: list[np.ndarray], lengths: list[i
     data.tofile(target / f"{name}.bin")
     np.save(target / f"{name}.idx.npy", np.concatenate([[0], np.cumsum(lengths, dtype=np.int64)]))
     np.save(target / f"{name}.docs.npy", np.asarray(docs, dtype=bool))
+    np.save(target / f"{name}.signals.npy", np.array(signals, dtype=SIGNALS))
     return {"tokens": int(data.size), "docs": len(lengths)}
 
 
@@ -181,17 +188,22 @@ def run(args: argparse.Namespace) -> None:
     report(args)
 
 
+def qualityTokens(directory: Path) -> int:
+    """Train tokens in the quality pool, by the loader's current rule (not stored in the stats, so the rule can change)."""
+    return sum(int(np.diff(np.load(path.with_suffix(".idx.npy")))[qualityMarks(path)].sum()) for path in directory.glob("train-*.bin"))
+
+
 def report(args: argparse.Namespace) -> None:
     manifest: dict[str, dict[str, int]] = {}
     for language in sorted(path.name for path in OUT.iterdir() if path.is_dir()):
         total: Counter[str] = Counter()
         for stats in OUT.joinpath(language).glob("*.stats.json"):
             total.update(json.loads(stats.read_text()))
-        manifest[language] = dict(total)
+        manifest[language] = {**total, "qualityTokens": qualityTokens(OUT / language)}
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"{'language':<12}{'train tokens':>16}{'eval tokens':>14}{'train docs':>12}{'fim files':>12}{'broken specials':>17}{'docs tokens':>14}")
+    print(f"{'language':<12}{'train tokens':>16}{'eval tokens':>14}{'train docs':>12}{'fim files':>12}{'broken specials':>17}{'docs tokens':>14}{'quality tokens':>16}")
     for language, entry in manifest.items():
-        print(f"{language:<12}{entry.get('trainTokens', 0):>16,}{entry.get('evalTokens', 0):>14,}{entry.get('trainDocs', 0):>12,}{entry.get('fimFiles', 0):>12,}{entry.get('brokenSpecials', 0):>17,}{entry.get('docsTokens', 0):>14,}")
+        print(f"{language:<12}{entry.get('trainTokens', 0):>16,}{entry.get('evalTokens', 0):>14,}{entry.get('trainDocs', 0):>12,}{entry.get('fimFiles', 0):>12,}{entry.get('brokenSpecials', 0):>17,}{entry.get('docsTokens', 0):>14,}{entry['qualityTokens']:>16,}")
 
 
 def main() -> None:

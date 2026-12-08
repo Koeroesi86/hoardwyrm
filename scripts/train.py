@@ -5,9 +5,10 @@
   python scripts/train.py --name s-core --preset small --resume
   # mixture core (phase A): one expert per language, one of them on the GPU at a time
   python scripts/train.py --name l-core --preset large --mixture --resume
-  # expert training (phase B): one language, core frozen, starting from the core's checkpoint
-  python scripts/train.py --name l-rust --preset large --mixture --languages rust --freeze-core \\
-      --init-from checkpoints/l-core/step-XXXXXXXX.pt --total-tokens 300000000 --resume
+  # expert training (phase B): one language, core frozen, starting from the core's checkpoint;
+  # the specialist schedule has its own token budget, a lower learning rate and a quality share (docs/training.md)
+  python scripts/train.py --name l-rust --preset large --mixture --languages rust --freeze-core --schedule specialist \\
+      --init-from checkpoints/l-core/step-XXXXXXXX.pt --resume
 
 Exit codes (the idle-runner contract): 0 when the schedule is finished, 75 after SIGTERM/SIGINT with a checkpoint written,
 anything else is a failure. --resume continues from the newest checkpoint in the run directory and starts fresh if there is
@@ -22,6 +23,7 @@ import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
+import contextlib
 import itertools
 import json
 import math
@@ -40,7 +42,8 @@ from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
 
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_INTERRUPTED = 75
-ADDED_SETTINGS = {"docsShare": 0.0}  # settings newer than some checkpoints, with the value those runs used
+# settings newer than some checkpoints, with the value those runs used
+ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False}
 MIXTURE = {"ffnHidden": 1408, "expertFfn": 1408}  # the decided mixture recipe (CLAUDE.md)
 
 
@@ -51,19 +54,26 @@ class Stage:
     share: float  # of the run's tokens
     minDocShare: float = 0.0  # only start windows in documents at least this long, as a share of seqLen
     offload: bool = False  # checkpointed activations in CPU RAM
+    checkpointing: bool = True  # recompute blocks in backward: less memory, more time
 
 
 @dataclass(frozen=True)
 class Schedule:
     totalTokens: int
     stages: tuple[Stage, ...]
+    lr: float = 3e-4  # peak, unless --lr is given
+    qualityShare: float = 0.0  # unless --quality-share is given
 
 
+CORE_STAGES = (Stage(4096, 8, 0.80, checkpointing=False), Stage(32768, 1, 0.17, 0.25), Stage(131072, 1, 0.03, 0.25, True))
 SCHEDULES = {
     # the stage shares are a first estimate, not tuned
-    "core": Schedule(3_000_000_000, (Stage(4096, 8, 0.80), Stage(32768, 1, 0.17, 0.25), Stage(131072, 1, 0.03, 0.25, True))),
+    "core": Schedule(3_000_000_000, CORE_STAGES),
+    "core-long": Schedule(6_000_000_000, CORE_STAGES),
+    # one language, continued from a core checkpoint (--init-from); budget, rate and shares are guesses
+    "specialist": Schedule(300_000_000, (Stage(4096, 8, 0.70, checkpointing=False), Stage(32768, 1, 0.25, 0.25), Stage(131072, 1, 0.05, 0.25, True)), 1e-4, 0.3),
     "memory": Schedule(262_144, (Stage(131072, 1, 1.0, 0.25, True),)),  # two steps at 128k, to read the peak memory
-    "smoke": Schedule(36_864, (Stage(1024, 2, 1 / 3), Stage(4096, 1, 2 / 3, 0.25))),
+    "smoke": Schedule(36_864, (Stage(1024, 2, 1 / 3, checkpointing=False), Stage(4096, 1, 2 / 3, 0.25))),
 }
 
 
@@ -93,9 +103,12 @@ def learningRate(step: int, totalSteps: int, peak: float) -> float:
 
 
 def initWeights(module: nn.Module, nLayers: int) -> None:
-    """Normal(0, 0.02), smaller for the layers that write into the residual stream."""
+    """Normal(0, 0.02), smaller for the layers that write into the residual stream; zero for the adapters' output matrices."""
     for name, child in module.named_modules():
         if not isinstance(child, (nn.Linear, nn.Embedding)):
+            continue
+        if name.endswith(("qUp", "oUp")):
+            nn.init.zeros_(child.weight)  # a new adapter changes nothing until it is trained
             continue
         writesResidual = name.endswith(("attn.o", ".down")) or name == "down"
         nn.init.normal_(child.weight, std=0.02 / math.sqrt(2 * nLayers) if writesResidual else 0.02)
@@ -163,12 +176,13 @@ class ExpertBank:
 
 def runSettings(args: argparse.Namespace) -> dict:
     """Everything that decides what the run computes; a resume must match it."""
-    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare")
+    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare", "qualityShare", "annealShare", "annealFrom", "adapterRank", "trainFinalNorm", "mtpHeads", "mtpWeight", "compileBlocks")
     return {name: getattr(args, name) for name in names}
 
 
 def buildConfig(args: argparse.Namespace, nExperts: int) -> ModelConfig:
-    base = ModelConfig(**PRESETS[args.preset])
+    options = {name: getattr(args, name) for name in ("adapterRank", "mtpHeads", "mtpWeight", "compileBlocks")}
+    base = replace(ModelConfig(**PRESETS[args.preset]), **options)
     if not args.mixture:
         return replace(base, ffnHidden=args.ffnHidden or base.ffnHidden)
     return replace(
@@ -191,6 +205,14 @@ def newExperts(model: Model, indices: list[int], seed: int) -> dict[int, dict]:
     return {index: fresh(index) for index in indices}
 
 
+def startingExperts(model: Model, indices: list[int], seed: int, saved: dict[int, dict]) -> dict[int, dict]:
+    """The checkpoint's experts; weights it lacks (new adapters, or all of them) start fresh."""
+    if saved and set(expertState(model)) <= set(saved[min(saved)]):
+        return saved
+    fresh = newExperts(model, indices, seed)
+    return {index: {**fresh[index], **saved.get(index, {})} for index in indices}
+
+
 class Run:
     """Model, optimizers and position of one training run."""
 
@@ -206,12 +228,12 @@ class Run:
         torch.manual_seed(args.seed)
         self.model = Model(buildConfig(args, len(indices)))
         initWeights(self.model, self.model.cfg.nLayers)
-        experts = (saved.get("experts") or newExperts(self.model, indices, args.seed)) if args.mixture else {}
+        experts = startingExperts(self.model, indices, args.seed, saved.get("experts") or {}) if args.mixture else {}
         if saved:
             loadWeights(self.model, saved)
         self.model.to(device)
         for name, param in self.model.named_parameters():
-            param.requires_grad = not args.freezeCore or ".experts." in name
+            param.requires_grad = not args.freezeCore or ".experts." in name or (args.trainFinalNorm and name.startswith("norm."))
         core = [param for name, param in self.model.named_parameters() if ".experts." not in name]
         self.optimizer = makeOptimizer(core, args.optimizer)
         if resuming and self.optimizer:
@@ -229,7 +251,7 @@ class Run:
         if self.bank:
             self.bank.stash()
         return {
-            "config": asdict(replace(self.model.cfg, offloadActivations=False)),
+            "config": asdict(replace(self.model.cfg, offloadActivations=False, checkpointing=True)),
             "model": coreState(self.model),
             "experts": self.bank.weights if self.bank else {},
             "expertByLanguage": self.expertByLanguage,
@@ -278,23 +300,31 @@ class StageData:
     index: int
     sampler: TrainSampler
     masks: dict
+    anneal: TrainSampler | None = None  # used from annealStart on, with the annealing quality share
+    annealStart: int = 0
+
+    def samplerAt(self, step: int) -> TrainSampler:
+        return self.anneal if self.anneal and step >= self.annealStart else self.sampler
 
 
-def prepareStage(run: Run, args: argparse.Namespace, index: int, device: torch.device) -> StageData:
+def prepareStage(run: Run, args: argparse.Namespace, index: int, totalSteps: int, device: torch.device) -> StageData:
     stage = SCHEDULES[args.schedule].stages[index]
     torch.cuda.empty_cache()
     # Compile each stage from a clean slate: kernels built after another sequence length can round differently from ones
     # built first, and a resumed process only ever builds them first.
     torch._dynamo.reset()
-    run.model.cfg = replace(run.model.cfg, offloadActivations=stage.offload)
+    run.model.cfg = replace(run.model.cfg, offloadActivations=stage.offload, checkpointing=stage.checkpointing)
     weights = dict(zip(args.languages, args.weights))
-    sampler = TrainSampler(args.data, weights, stage.seqLen, args.seed, int(stage.seqLen * stage.minDocShare), args.docsShare)
-    return StageData(index, sampler, buildMasks(stage.seqLen, run.model.cfg.window, device))
+    minDocTokens = int(stage.seqLen * stage.minDocShare)
+    sampler = TrainSampler(args.data, weights, stage.seqLen, args.seed, minDocTokens, args.docsShare, args.qualityShare)
+    anneal = TrainSampler(args.data, weights, stage.seqLen, args.seed, minDocTokens, args.docsShare, args.annealShare) if args.annealShare else None
+    return StageData(index, sampler, buildMasks(stage.seqLen, run.model.cfg.window, device), anneal, int(totalSteps * args.annealFrom))
 
 
 def trainStep(run: Run, args: argparse.Namespace, data: StageData, stage: Stage, totalSteps: int, stop: StopRequest, device: torch.device) -> dict | None:
     """One optimizer step. Returns None, leaving the run unchanged, when a stop was requested before all windows were done."""
-    language = data.sampler.languageAt(run.step // args.languageBlock)
+    sampler = data.samplerAt(run.step)
+    language = sampler.languageAt(run.step // args.languageBlock)
     if run.bank:
         run.bank.activate(run.expertByLanguage[language])
     lr = learningRate(run.step, totalSteps, args.lr)
@@ -305,11 +335,12 @@ def trainStep(run: Run, args: argparse.Namespace, data: StageData, stage: Stage,
         if stop.requested:
             run.model.zero_grad(set_to_none=True)
             return None
-        tokens = torch.from_numpy(data.sampler.sample(run.step, micro, language)[1])[None].to(device)
+        tokens = torch.from_numpy(sampler.sample(run.step, micro, language)[1])[None].to(device)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss = run.model(tokens[:, :-1], tokens[:, 1:], data.masks)
         (loss / stage.accumulate).backward()
-        total += loss.item() / stage.accumulate
+        auxiliary = run.model.auxLoss.item() if run.model.cfg.mtpHeads else 0.0  # logged loss stays the next-token loss
+        total += (loss.item() - auxiliary) / stage.accumulate
     gradNorm = torch.nn.utils.clip_grad_norm_([p for p in run.model.parameters() if p.requires_grad], 1.0).item()
     if not math.isfinite(total) or not math.isfinite(gradNorm):
         raise SystemExit(f"non-finite loss or gradient at step {run.step} ({total}, {gradNorm}); nothing saved")
@@ -338,6 +369,20 @@ def appendLog(runDir: Path, record: dict) -> None:
         log.write(json.dumps(record) + "\n")
 
 
+def makeProfiler(args: argparse.Namespace):
+    """Profiles --profile steps after four warm-up steps and writes <run>/profile.txt; does nothing without the flag."""
+    if not args.profile:
+        return contextlib.nullcontext()
+
+    def write(profiler) -> None:
+        averages = profiler.key_averages()
+        tables = [averages.table(sort_by=key, row_limit=30) for key in ("self_cuda_time_total", "self_cpu_time_total")]
+        (args.runDir / "profile.txt").write_text("\n\n".join(tables))
+        print(f"wrote {args.runDir / 'profile.txt'}", flush=True)
+
+    return torch.profiler.profile(schedule=torch.profiler.schedule(wait=3, warmup=1, active=args.profile, repeat=1), on_trace_ready=write)
+
+
 def train(args: argparse.Namespace) -> int:
     stop = StopRequest()
     device = torch.device("cuda")
@@ -350,26 +395,29 @@ def train(args: argparse.Namespace) -> int:
     data: StageData | None = None
     lastSave = lastLog = time.monotonic()
     sinceLog = 0
-    while run.step < ends[-1] and not stop.requested:
-        index = next(i for i, end in enumerate(ends) if run.step < end)
-        if not data or data.index != index:
-            data = prepareStage(run, args, index, device)
-            torch.cuda.reset_peak_memory_stats()
-        stage = schedule.stages[index]
-        record = trainStep(run, args, data, stage, ends[-1], stop, device)
-        if not record:
-            break
-        sinceLog += stage.seqLen * stage.accumulate
-        stop.requested |= run.step == args.stopAfter
-        if run.step % args.logEvery == 0 or run.step in ends:
-            record["tokensPerSecond"] = sinceLog / (time.monotonic() - lastLog)
-            record["peakReservedGiB"] = torch.cuda.max_memory_reserved() / 1024**3
-            appendLog(args.runDir, record)
-            print(f"step {run.step:>8}  {record['seqLen']:>6}  {record['language']:<10}  loss {record['loss']:.3f}  {record['tokensPerSecond']:,.0f} tok/s  {record['peakReservedGiB']:.2f} GiB", flush=True)
-            lastLog, sinceLog = time.monotonic(), 0
-        if time.monotonic() - lastSave >= args.checkpointMinutes * 60 and run.step < ends[-1]:
-            save(run, args.runDir, args.keep)
-            lastSave = time.monotonic()
+    with makeProfiler(args) as profiler:
+        while run.step < ends[-1] and not stop.requested:
+            index = next(i for i, end in enumerate(ends) if run.step < end)
+            if not data or data.index != index:
+                data = prepareStage(run, args, index, ends[-1], device)
+                torch.cuda.reset_peak_memory_stats()
+            stage = schedule.stages[index]
+            record = trainStep(run, args, data, stage, ends[-1], stop, device)
+            if not record:
+                break
+            if profiler:
+                profiler.step()
+            sinceLog += stage.seqLen * stage.accumulate
+            stop.requested |= run.step == args.stopAfter
+            if run.step % args.logEvery == 0 or run.step in ends:
+                record["tokensPerSecond"] = sinceLog / (time.monotonic() - lastLog)
+                record["peakReservedGiB"] = torch.cuda.max_memory_reserved() / 1024**3
+                appendLog(args.runDir, record)
+                print(f"step {run.step:>8}  {record['seqLen']:>6}  {record['language']:<10}  loss {record['loss']:.3f}  {record['tokensPerSecond']:,.0f} tok/s  {record['peakReservedGiB']:.2f} GiB", flush=True)
+                lastLog, sinceLog = time.monotonic(), 0
+            if time.monotonic() - lastSave >= args.checkpointMinutes * 60 and run.step < ends[-1]:
+                save(run, args.runDir, args.keep)
+                lastSave = time.monotonic()
     save(run, args.runDir, args.keep)
     return 0 if run.step >= ends[-1] else EXIT_INTERRUPTED
 
@@ -389,9 +437,18 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--languages", nargs="+", default=["go", "python", "rust", "typescript"])
     parser.add_argument("--weights", type=float, nargs="+", default=None, help="sampling weight per language (default: equal)")
     parser.add_argument("--docs-share", dest="docsShare", type=float, default=0.0, help="share of windows taken from documentation and fundamentals (0: by their size only)")
+    parser.add_argument("--quality-share", dest="qualityShare", type=float, default=None, help="share of windows taken from starred repositories with tests (default: the schedule's, 0 for core)")
+    parser.add_argument("--anneal-share", dest="annealShare", type=float, default=0.0, help="quality share for the end of the run (0: no change)")
+    parser.add_argument("--anneal-from", dest="annealFrom", type=float, default=0.85, help="part of the steps after which --anneal-share applies")
+    parser.add_argument("--adapter-rank", dest="adapterRank", type=int, default=0, help="attention adapters in each expert, needs --mixture")
+    parser.add_argument("--train-final-norm", dest="trainFinalNorm", action="store_true", help="with --freeze-core, also train the last norm")
+    parser.add_argument("--mtp-heads", dest="mtpHeads", type=int, default=0, help="extra future tokens to predict in training (not yet probed)")
+    parser.add_argument("--mtp-weight", dest="mtpWeight", type=float, default=0.2)
+    parser.add_argument("--compile-blocks", dest="compileBlocks", action="store_true", help="torch.compile every block (not yet probed)")
+    parser.add_argument("--profile", type=int, default=0, help="profile this many steps into <run>/profile.txt")
     parser.add_argument("--schedule", choices=SCHEDULES, default="core")
     parser.add_argument("--total-tokens", dest="totalTokens", type=int, default=None)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=None, help="peak learning rate (default: the schedule's)")
     parser.add_argument("--optimizer", choices=["adamw8bit", "adamw"], default="adamw8bit")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--language-block", dest="languageBlock", type=int, default=None, help="optimizer steps per language (default: 50 for a mixture, else 1)")
@@ -406,8 +463,20 @@ def parseArgs() -> argparse.Namespace:
     args.weights = args.weights or [1.0] * len(args.languages)
     if len(args.weights) != len(args.languages):
         raise SystemExit("--weights needs one value per language")
-    if not 0 <= args.docsShare <= 1:
-        raise SystemExit("--docs-share must be between 0 and 1")
+    schedule = SCHEDULES[args.schedule]
+    args.lr = schedule.lr if args.lr is None else args.lr
+    args.qualityShare = schedule.qualityShare if args.qualityShare is None else args.qualityShare
+    shares = (args.docsShare, args.qualityShare, args.annealShare)
+    if min(shares) < 0 or args.docsShare + max(args.qualityShare, args.annealShare) > 1:
+        raise SystemExit("shares must be at least 0, and --docs-share plus the quality or anneal share at most 1")
+    if not 0 <= args.annealFrom <= 1:
+        raise SystemExit("--anneal-from must be between 0 and 1")
+    if args.adapterRank and not args.mixture:
+        raise SystemExit("--adapter-rank needs --mixture")
+    if args.trainFinalNorm and not args.freezeCore:
+        raise SystemExit("--train-final-norm needs --freeze-core")
+    if args.mtpHeads and args.freezeCore:
+        raise SystemExit("--mtp-heads belongs to the shared core, so it cannot be used with --freeze-core")
     args.totalTokens = args.totalTokens or SCHEDULES[args.schedule].totalTokens
     args.languageBlock = args.languageBlock or (50 if args.mixture else 1)
     return args

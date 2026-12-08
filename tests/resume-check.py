@@ -1,6 +1,7 @@
 """Does an interrupted and resumed run end up where an uninterrupted one does? Needs the GPU and data/shards.
 
     python tests/resume-check.py
+    python tests/resume-check.py --extras     # also the optional features
 
 For a dense and a mixture model (tiny preset, 12 steps over two sequence lengths) it trains three times: straight through,
 straight through again (how much the GPU differs from itself), and stopped then resumed: after step 3 (inside the first
@@ -18,9 +19,16 @@ import torch
 ROOT = Path(__file__).resolve().parent.parent
 BASE = ["--preset", "tiny", "--schedule", "smoke", "--languages", "go", "rust", "--log-every", "1"]
 STOPS = (3, 7)
+MIXTURE = ["--mixture", "--ffn-hidden", "256", "--expert-ffn", "256", "--language-block", "2"]
 MODELS = {
     "dense": [],
-    "mixture": ["--mixture", "--ffn-hidden", "256", "--expert-ffn", "256", "--language-block", "2"],
+    "mixture": MIXTURE,
+}
+EXTRAS = {  # the optional training features, checked with --extras
+    "anneal": ["--anneal-share", "0.5", "--anneal-from", "0.5"],
+    "mtp": ["--mtp-heads", "2"],
+    "compiled": ["--compile-blocks"],
+    "adapters": [*MIXTURE, "--adapter-rank", "4"],
 }
 
 
@@ -75,7 +83,7 @@ def check(label: str, extra: list[str], root: Path) -> bool:
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
-        results = [check(label, extra, Path(directory)) for label, extra in MODELS.items()]
+        results = [check(label, extra, Path(directory)) for label, extra in {**MODELS, **(EXTRAS if "--extras" in sys.argv else {})}.items()]
     sys.exit(0 if all(results) else 1)
 
 

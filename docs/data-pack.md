@@ -2,7 +2,7 @@
 
 `scripts/data-pack.py run` reads `data/deduped`, groups files by repository and orders them. Rules per language are in `scripts/packing.py`.
 
-Output: `data/packed/<language>/pack-*.parquet`, one row per repository (`language`, `repo`, `split`, ordered `paths`, `kinds`, `contents`, `linked`), plus `stats.json` per language and `manifest.json`. Path markers, FIM and tokenizing are left to the tokenize stage.
+Output: `data/packed/<language>/pack-*.parquet`, one row per repository (`language`, `repo`, `split`, ordered `paths`, `kinds`, `contents`, `linked`, `stars` of the repository), plus `stats.json` per language and `manifest.json`. Path markers, FIM and tokenizing are left to the tokenize stage.
 
 ## Method
 

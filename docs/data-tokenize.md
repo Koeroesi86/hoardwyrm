@@ -8,7 +8,7 @@ Command: `scripts/data-tokenize.py run --workers 1`, then `report`. Input `data/
 - A repository over 131,072 tokens is split at file boundaries; a single file over that is cut (counted as truncated).
 - Train files become fill-in-the-middle (prefix, suffix, middle) with probability 0.5; eval files never do.
 - Look-alikes of special tokens in file text are broken up, so content cannot produce a control token.
-- Per pack: `<split>-pack-NNNNN.bin` (uint16 ids), `.idx.npy` (document offsets) and `.docs.npy` (marks documents from `data-docs.py`, for `train.py --docs-share`). `scripts/hoardwyrm/loader.py` cuts the training windows.
+- Per pack: `<split>-pack-NNNNN.bin` (uint16 ids), `.idx.npy` (document offsets) and `.docs.npy` (marks documents from `data-docs.py`, for `train.py --docs-share`), `.signals.npy` (stars, tests and links of the repository, for `--quality-share`). `scripts/hoardwyrm/loader.py` cuts the training windows.
 
 ## Counts
 

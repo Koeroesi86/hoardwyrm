@@ -171,3 +171,34 @@ Conclusions:
 - Cost per extra global layer at 128k is roughly 10 h per 1B tokens at 3-6 layers (each global layer adds ~13 h per 1B tokens at first, compared with a window layer).
 - At 1-3% of core tokens in the 128k stage (200M tokens), 3 global layers = ~14 h, 6 = ~22 h, 12 = ~38 h.
 - Quality gain per global layer is untested; it needs a long-context eval (RULER-style) on a trained model.
+
+## Run 10: attention adapters at 128k (2026-12-08)
+
+```
+.venv/bin/python scripts/memory-probe.py --preset large --experts 4 --resident-experts 1 \
+  --expert-ffn 1408 --ffn-hidden 1408 --offload-activations --seq-lens 131072 --adapter-rank 16
+```
+
+| setup (train everything, offload) | params | peak alloc GiB | peak reserved GiB | tok/s | h / 1B tokens |
+|---|---|---|---|---|---|
+| no adapters (run 8) | | 4.59 | 4.84 | 3915 | 71.0 |
+| adapter rank 16 | 169.6M | 4.66 | 5.10 | 3760 | 73.9 |
+
+Adapters fit: 0.26 GiB more reserved. The throughput difference (4%) is within the run-to-run variation of a few percent, and
+run 8 was a different session. Not probed: adapters with `--freeze-core`, `--mtp-heads`, `--compile-blocks`.
+
+## Run 11: gradient checkpointing off at 4k (2026-12-08)
+
+```
+.venv/bin/python scripts/memory-probe.py --preset large --experts 4 --resident-experts 1 \
+  --expert-ffn 1408 --ffn-hidden 1408 --seq-lens 4096 [--no-checkpointing]
+```
+
+| checkpointing | peak alloc GiB | peak reserved GiB | step (s) | tok/s | h / 1B tokens |
+|---|---|---|---|---|---|
+| on | 1.94 | 2.42 | 0.33 | 12540 | 22.2 |
+| off | 3.97 | 4.10 | 0.27 | 15010 | 18.5 |
+
+Conclusion: at 4k, turning checkpointing off fits and is 20% faster. The trainer now does this in the 4k stage of the core and
+specialist schedules. For the core's 2.4B tokens at 4k that is about 44 h instead of 53 h (computed from these rates, without
+thermal throttling).

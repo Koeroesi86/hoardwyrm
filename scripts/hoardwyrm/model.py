@@ -36,6 +36,10 @@ class ModelConfig:
     freezeCore: bool = False  # train only the experts (per-language expert training)
     freezeEmbeddings: bool = False  # no grads or optimizer state for the tied embedding
     offloadActivations: bool = False  # keep checkpointed layer inputs in pinned CPU RAM
+    adapterRank: int = 0  # low-rank attention adapters inside each expert, swapped with it (0 = none)
+    mtpHeads: int = 0  # training-only heads that also predict the 2nd, 3rd, ... next token (0 = none)
+    mtpWeight: float = 0.2  # weight of their mean loss
+    compileBlocks: bool = False  # torch.compile every block
 
     @property
     def headDim(self) -> int:
@@ -145,15 +149,17 @@ class Attention(nn.Module):
         self.qNorm = FusedRmsNorm(cfg.headDim)
         self.kNorm = FusedRmsNorm(cfg.headDim)
 
-    def forward(self, x, cos, sin, blockMask):
+    def forward(self, x, cos, sin, blockMask, adapter=None):
         cfg = self.cfg
         b, t, _ = x.shape
-        q = self.q(x).view(b, t, cfg.nHeads, cfg.headDim).transpose(1, 2)
+        queries = self.q(x) if adapter is None else self.q(x) + adapter.qUp(adapter.qDown(x))
+        q = queries.view(b, t, cfg.nHeads, cfg.headDim).transpose(1, 2)
         k, v = self.kv(x).view(b, t, 2, cfg.nKvHeads, cfg.headDim).unbind(2)
         q = normRope(q, self.qNorm.weight, self.qNorm.eps, cos, sin)
         k = normRope(k.transpose(1, 2), self.kNorm.weight, self.kNorm.eps, cos, sin)
         out = compiledFlexAttention(q, k, v.transpose(1, 2), block_mask=blockMask, enable_gqa=True)
-        return self.o(out.transpose(1, 2).reshape(b, t, -1))
+        merged = out.transpose(1, 2).reshape(b, t, -1)
+        return self.o(merged) if adapter is None else self.o(merged) + adapter.oUp(adapter.oDown(merged))
 
 
 class SwiGlu(nn.Module):
@@ -167,6 +173,22 @@ class SwiGlu(nn.Module):
         return self.down(F.silu(gate) * up)
 
 
+class Expert(SwiGlu):
+    """A language expert: its MLP and, with adapterRank, low-rank corrections to the shared attention projections."""
+
+    def __init__(self, cfg: ModelConfig):
+        super().__init__(cfg.dModel, cfg.expertFfn)
+        if not cfg.adapterRank:
+            return
+        width = cfg.nHeads * cfg.headDim
+        self.qDown = nn.Linear(cfg.dModel, cfg.adapterRank, bias=False)
+        self.qUp = nn.Linear(cfg.adapterRank, width, bias=False)
+        self.oDown = nn.Linear(width, cfg.adapterRank, bias=False)
+        self.oUp = nn.Linear(cfg.adapterRank, cfg.dModel, bias=False)
+        nn.init.zeros_(self.qUp.weight)  # an untrained adapter changes nothing
+        nn.init.zeros_(self.oUp.weight)
+
+
 class Block(nn.Module):
     def __init__(self, cfg: ModelConfig, isGlobal: bool):
         super().__init__()
@@ -176,7 +198,7 @@ class Block(nn.Module):
         self.mlpNorm = FusedRmsNorm(cfg.dModel)
         self.attn = Attention(cfg)
         self.mlp = SwiGlu(cfg.dModel, cfg.ffnHidden)
-        self.experts = nn.ModuleList(SwiGlu(cfg.dModel, cfg.expertFfn) for _ in range(cfg.residentExperts))
+        self.experts = nn.ModuleList(Expert(cfg) for _ in range(cfg.residentExperts))
 
     def ffn(self, x, expert: int):
         """Shared MLP plus the statically routed language expert (if any are resident)."""
@@ -186,12 +208,17 @@ class Block(nn.Module):
         return self.mlp(h) + self.experts[expert](h)
 
     def forward(self, x, cos, sin, blockMask, expert):
-        x = x + self.attn(self.attnNorm(x), cos, sin, blockMask)
+        adapter = self.experts[expert] if self.cfg.adapterRank and self.experts else None
+        x = x + self.attn(self.attnNorm(x), cos, sin, blockMask, adapter)
         return x + chunked(lambda h: self.ffn(h, expert), x, self.cfg.mlpChunk)
 
 
 def lossChunk(hidden: torch.Tensor, weight: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
     return F.cross_entropy(F.linear(hidden, weight).float(), targets, reduction="sum")
+
+
+def mtpChunk(head: nn.Module, hidden: torch.Tensor, weight: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    return lossChunk(head(hidden), weight, targets)
 
 
 class Model(nn.Module):
@@ -204,6 +231,10 @@ class Model(nn.Module):
             Block(cfg, isGlobal=(i + 1) % cfg.globalEvery == 0) for i in range(cfg.nLayers)
         )
         self.norm = FusedRmsNorm(cfg.dModel)
+        self.mtp = nn.ModuleList(nn.Linear(cfg.dModel, cfg.dModel, bias=False) for _ in range(cfg.mtpHeads))
+        if cfg.compileBlocks:
+            for block in self.blocks:
+                block.compile()
 
     def runBlock(self, block, x, cos, sin, masks, expert):
         mask = masks[block.isGlobal]
@@ -214,7 +245,8 @@ class Model(nn.Module):
             return fn(x)
         return checkpoint(fn, x, use_reentrant=False)
 
-    def forward(self, ids, targets, masks, expert=0):
+    def encode(self, ids, masks, expert=0):
+        """Normalised hidden states (batch, positions, dModel)."""
         cfg = self.cfg
         cos, sin = buildRope(ids.shape[1], cfg.headDim, cfg.ropeBase, ids.device)
         x = self.embed(ids).to(torch.bfloat16)  # bf16 residual stream halves checkpointed activations
@@ -222,11 +254,33 @@ class Model(nn.Module):
             x.requires_grad_(True)  # custom Function needs a grad-requiring input (frozen embeddings)
         for block in self.blocks:
             x = self.runBlock(block, x, cos, sin, masks, expert)
-        hidden = self.norm(x).reshape(-1, cfg.dModel)
+        return self.norm(x)
+
+    def forward(self, ids, targets, masks, expert=0):
+        cfg = self.cfg
+        hidden = self.encode(ids, masks, expert).reshape(-1, cfg.dModel)
         flatTargets = targets.reshape(-1)
         parts = [
             checkpoint(lossChunk, h, self.embed.weight, t, use_reentrant=False)
             for h, t in zip(hidden.split(cfg.lossChunk), flatTargets.split(cfg.lossChunk))
         ]
         self.chunkSums = [part.detach() for part in parts]  # summed loss per lossChunk positions, for logging by position
-        return sum(parts) / flatTargets.numel()
+        loss = sum(parts) / flatTargets.numel()
+        if not (self.training and cfg.mtpHeads):
+            return loss
+        auxiliary = cfg.mtpWeight * self.mtpLoss(hidden, targets)
+        self.auxLoss = auxiliary.detach()
+        return loss + auxiliary
+
+    def mtpLoss(self, hidden: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        """Mean over the extra heads of the loss for the token `offset` places after the usual target."""
+
+        def headLoss(offset: int, head: nn.Module) -> torch.Tensor:
+            shifted = F.pad(targets[:, offset:], (0, offset), value=-100).reshape(-1)
+            parts = [
+                checkpoint(mtpChunk, head, h, self.embed.weight, t, use_reentrant=False)
+                for h, t in zip(hidden.split(self.cfg.lossChunk), shifted.split(self.cfg.lossChunk))
+            ]
+            return sum(parts) / (shifted != -100).sum()
+
+        return sum(headLoss(offset, head) for offset, head in enumerate(self.mtp, 1)) / len(self.mtp)

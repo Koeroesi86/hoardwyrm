@@ -29,7 +29,7 @@ SRC = ROOT / "data" / "deduped"
 OUT = ROOT / "data" / "packed"
 BUCKET_BYTES = 300_000_000  # text bytes per bucket, so one bucket fits in memory with room to spare
 MAX_REPO_BYTES = 2_000_000  # files past this are dropped from the end of the order; about 4x the 128k-token window
-READ_COLUMNS = ["repo", "path", "content", "split"]
+READ_COLUMNS = ["repo", "path", "content", "split", "stars"]
 PACK_SCHEMA = pa.schema(
     [
         ("language", pa.string()),
@@ -39,6 +39,7 @@ PACK_SCHEMA = pa.schema(
         ("kinds", pa.list_(pa.string())),
         ("contents", pa.list_(pa.string())),
         ("linked", pa.bool_()),
+        ("stars", pa.int64()),
     ]
 )
 
@@ -109,6 +110,7 @@ def packRepo(language: str, repo: str, members: list[int], columns: dict[str, li
         "kinds": [kind for _, kind, _ in kept],
         "contents": [files[position][1] for position, _, _ in kept],
         "linked": any(linked for _, _, linked in kept),
+        "stars": max(columns["stars"][row] for row in members),
     }
 
 

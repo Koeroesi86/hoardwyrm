@@ -5,13 +5,19 @@ A window starts at a document start (or, inside a document longer than the windo
 put back in front) and runs on into the following documents of the same shard.
 
 docsShare draws that share of the training windows from the documents of scripts/data-docs.py (documentation and coding
-fundamentals), marked in <shard>.docs.npy. Those windows can still run on into the code that follows a short document.
+fundamentals), marked in <shard>.docs.npy. qualityShare does the same for documents of well-kept repositories: QUALITY_MIN_STARS
+stars or more and at least one test file, from <shard>.signals.npy. Both default to 0.
+Windows from either pool can still run on into whatever follows a short document.
 """
 
 from dataclasses import dataclass
+from itertools import accumulate
 from pathlib import Path
 
 import numpy as np
+
+SIGNALS = np.dtype([("stars", np.int64), ("tests", bool), ("linked", bool)])  # per document, written by data-tokenize.py
+QUALITY_MIN_STARS = 10  # a guess; changing it or qualityMarks changes the windows of a run with a quality share
 
 
 @dataclass(frozen=True)
@@ -22,22 +28,36 @@ class Shard:
     cumulative: np.ndarray  # running token count over the candidate documents
 
 
-def docsMarks(path: Path) -> np.ndarray:
-    """One bool per document of a shard: True for a document from scripts/data-docs.py."""
-    marks = path.with_suffix(".docs.npy")
+def loadMarks(path: Path, suffix: str) -> np.ndarray:
+    """A per-document array stored next to a shard."""
+    marks = path.with_suffix(suffix)
     if not marks.exists():
-        raise ValueError(f"{marks} is missing: rebuild the shards with scripts/data-tokenize.py to sample documentation separately")
+        raise ValueError(f"{marks} is missing: rebuild the shards with scripts/data-tokenize.py to sample a pool separately")
     return np.load(marks)
 
 
-def openShard(path: Path, minDocTokens: int, seqLen: int, docsOnly: bool = False) -> Shard | None:
+def docsMarks(path: Path) -> np.ndarray:
+    """One bool per document of a shard: True for a document from scripts/data-docs.py."""
+    return loadMarks(path, ".docs.npy")
+
+
+def qualityMarks(path: Path) -> np.ndarray:
+    """One bool per document of a shard: True when its repository is starred and has tests."""
+    signals = loadMarks(path, ".signals.npy")
+    return (signals["stars"] >= QUALITY_MIN_STARS) & signals["tests"]
+
+
+POOLS = {"docs": docsMarks, "quality": qualityMarks}  # document subsets that can be sampled more often
+
+
+def openShard(path: Path, minDocTokens: int, seqLen: int, pool: str | None = None) -> Shard | None:
     """One .bin file with its index; None when it cannot give a window (too short, or no document long enough)."""
     if path.stat().st_size // 2 < seqLen + 1:
         return None
     offsets = np.load(path.with_suffix(".idx.npy"))
     lengths = np.diff(offsets)
     keep = lengths >= minDocTokens
-    keep = keep & docsMarks(path) if docsOnly else keep
+    keep = keep & POOLS[pool](path) if pool else keep
     if not keep.any():
         return None
     return Shard(np.memmap(path, dtype=np.uint16, mode="r"), offsets[:-1][keep], offsets[1:][keep], np.cumsum(lengths[keep]))
@@ -46,11 +66,11 @@ def openShard(path: Path, minDocTokens: int, seqLen: int, docsOnly: bool = False
 class LanguageStream:
     """The documents of one language and split, addressed by a position counted over their tokens."""
 
-    def __init__(self, directory: Path, split: str, seqLen: int, minDocTokens: int = 0, docsOnly: bool = False):
-        opened = (openShard(path, minDocTokens, seqLen, docsOnly) for path in sorted(directory.glob(f"{split}-*.bin")))
+    def __init__(self, directory: Path, split: str, seqLen: int, minDocTokens: int = 0, pool: str | None = None):
+        opened = (openShard(path, minDocTokens, seqLen, pool) for path in sorted(directory.glob(f"{split}-*.bin")))
         self.shards = [shard for shard in opened if shard]
         if not self.shards:
-            raise ValueError(f"no {split} shard in {directory} can give a window of {seqLen} tokens (minDocTokens={minDocTokens}, docsOnly={docsOnly})")
+            raise ValueError(f"no {split} shard in {directory} can give a window of {seqLen} tokens (minDocTokens={minDocTokens}, pool={pool})")
         self.seqLen = seqLen
         self.cumulative = np.cumsum([shard.cumulative[-1] for shard in self.shards])
         self.size = int(self.cumulative[-1])
@@ -72,13 +92,13 @@ class LanguageStream:
 
 
 class TrainSampler:
-    def __init__(self, root: Path, weights: dict[str, float], seqLen: int, seed: int = 0, minDocTokens: int = 0, docsShare: float = 0.0):
+    def __init__(self, root: Path, weights: dict[str, float], seqLen: int, seed: int = 0, minDocTokens: int = 0, docsShare: float = 0.0, qualityShare: float = 0.0):
         self.languages = sorted(weights)
         self.probabilities = np.array([weights[name] for name in self.languages], dtype=np.float64)
         self.probabilities /= self.probabilities.sum()
         self.streams = {name: LanguageStream(root / name, "train", seqLen, minDocTokens) for name in self.languages}
-        self.docStreams = {name: LanguageStream(root / name, "train", seqLen, minDocTokens, True) for name in self.languages} if docsShare else {}
-        self.docsShare = docsShare
+        self.shares = {pool: share for pool, share in {"docs": docsShare, "quality": qualityShare}.items() if share > 0}
+        self.poolStreams = {pool: {name: LanguageStream(root / name, "train", seqLen, minDocTokens, pool) for name in self.languages} for pool in self.shares}
         self.seed = seed
 
     def languageAt(self, block: int) -> str:
@@ -89,10 +109,16 @@ class TrainSampler:
     def sample(self, step: int, row: int = 0, language: str | None = None) -> tuple[str, np.ndarray]:
         rng = np.random.default_rng([self.seed, step, row])
         language = language or self.languages[int(rng.choice(len(self.languages), p=self.probabilities))]
-        # no draw when the share is 0, so those windows are the same as without the option
-        fromDocs = self.docsShare > 0 and rng.random() < self.docsShare
-        stream = (self.docStreams if fromDocs else self.streams)[language]
+        pool = self.drawPool(rng)
+        stream = (self.poolStreams[pool] if pool else self.streams)[language]
         return language, stream.window(int(rng.integers(0, stream.size)), rng)
+
+    def drawPool(self, rng: np.random.Generator) -> str | None:
+        """The pool this window comes from; None for all documents. No draw without shares, so those windows stay the same."""
+        if not self.shares:
+            return None
+        draw = rng.random()
+        return next((pool for pool, limit in zip(self.shares, accumulate(self.shares.values())) if draw < limit), None)
 
 
 def evalWindows(stream: LanguageStream, count: int) -> list[np.ndarray]:

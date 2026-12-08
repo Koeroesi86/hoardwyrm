@@ -16,14 +16,14 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import argparse
 import json
 import math
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from hoardwyrm.experts import loadExpertState, loadWeights
+from hoardwyrm.experts import loadExpertState
+from hoardwyrm.generate import loadForInference
 from hoardwyrm.loader import LanguageStream, evalWindows
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
 
@@ -35,10 +35,7 @@ def loadModel(args: argparse.Namespace) -> tuple[Model, dict]:
     if args.untrained:
         torch.manual_seed(0)
         return Model(ModelConfig(**PRESETS[args.preset], checkpointing=False)), {}
-    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    model = Model(replace(ModelConfig(**saved["config"]), checkpointing=False, offloadActivations=False))
-    loadWeights(model, saved)
-    return model, saved
+    return loadForInference(args.checkpoint)
 
 
 @torch.no_grad()
@@ -53,7 +50,7 @@ def meanLoss(model: Model, windows: list[np.ndarray], masks: dict, device: torch
 
 
 def evaluate(model: Model, saved: dict, language: str, masks: dict, args: argparse.Namespace, device: torch.device) -> dict:
-    stream = LanguageStream(args.data / language, "eval", args.seqLen)
+    stream = LanguageStream(args.data / language, "eval", args.seqLen, pool=args.pool)
     if saved.get("experts"):
         loadExpertState(model, saved["experts"][saved["expertByLanguage"][language]])
     loss = meanLoss(model, evalWindows(stream, args.windows), masks, device)
@@ -70,6 +67,7 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--languages", nargs="+", default=["go", "python", "rust", "typescript"])
     parser.add_argument("--seq-len", dest="seqLen", type=int, default=4096)
     parser.add_argument("--windows", type=int, default=64, help="eval windows per language")
+    parser.add_argument("--pool", choices=["quality"], default=None, help="only eval documents of starred repositories with tests")
     parser.add_argument("--output", type=Path, default=None, help="JSON results path (default: results/eval-<timestamp>.json)")
     return parser.parse_args()
 
@@ -90,7 +88,7 @@ def main() -> None:
         print(f"{language:<12}{entry['tokens']:>12,}{entry['loss']:>9.3f}{entry['perplexity']:>13.2f}")
     output = args.output or ROOT / "results" / f"eval-{datetime.now():%Y%m%d-%H%M%S}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "seqLen": args.seqLen, "windows": args.windows, "languages": results}, indent=2))
+    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "seqLen": args.seqLen, "windows": args.windows, "pool": args.pool, "languages": results}, indent=2))
     print(f"\nWrote {output}")
 
 

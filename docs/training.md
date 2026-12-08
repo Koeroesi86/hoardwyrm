@@ -6,7 +6,9 @@ the mixture core and expert training.
 ## What it does
 
 - **Curriculum (`core` schedule, 3B tokens):** 4k (80%), 32k (17%), 128k with activation offload (3%). The shares are a
-  first estimate, not tuned. Windows at 32k and 128k start only in documents at least a quarter of that length.
+  first estimate, not tuned. Windows at 32k and 128k start only in documents at least a quarter of that length. Gradient
+  checkpointing is off at 4k (20% faster in the probe, `probe-results.md` run 11; 4.75 GiB reserved in the trainer) and on at the
+  longer lengths.
 - **Mixture:** one expert is on the GPU at a time. The others, with their optimizer states, stay in CPU RAM. The language
   changes every `--language-block` steps (default 50).
 - **Checkpoints:** `checkpoints/<name>/step-*.pt`, every 20 minutes and on stop, newest 3 kept. The large mixture with 4
@@ -37,6 +39,94 @@ the core schedule (3B tokens, equal language weights, so 750M per language; comp
 No value is recommended by measurement. 0.02 is a starting guess. Judging it needs an eval on prose or concepts, which does not
 exist yet (the eval split is code only).
 
+## Sampling well-kept repositories more often
+
+`--quality-share 0.3` takes that share of the training windows from documents whose repository has 10 or more stars
+(`QUALITY_MIN_STARS` in `scripts/hoardwyrm/loader.py`) and at least one test file. The default 0 changes nothing. It needs
+shards with `.signals.npy`, is saved with the run like `--docs-share`, and the two shares together are at most 1.
+`data-tokenize.py report` prints how many train tokens qualify; the rule is applied at load time, so changing it needs no
+rebuild (but do not change it in the middle of a run that uses the share).
+
+Share of train tokens per rule, measured on 1 in 200 repositories of `data/deduped` (2026-12-08):
+
+| Language | 10+ stars | has tests | resolved link | 10+ stars and tests (used) |
+|---|---|---|---|---|
+| go | 27% | 81% | 87% | 23% |
+| python | 27% | 50% | 82% | 18% |
+| rust | 36% | 42% | 74% | 20% |
+| typescript | 28% | 48% | 91% | 15% |
+
+Counting "at least two of the three" was rejected: it matched 50-80% of tokens, because a paired test is also a link.
+The signals are per repository and a window can run on into the next document. The threshold and the share are guesses.
+The eval split is not filtered, so perplexity on it may not show a gain.
+
+## Optional training features (benefit not measured)
+
+Added 2026-12-08. All are off by default; with them off the model has the same weights and operations as before. Each one that
+changes the model or its memory needs a probe run and the resume check before it is used. No benefit has been measured for any.
+
+| Option | What it does | Check before use |
+|---|---|---|
+| `--schedule core-long` | the core curriculum over 6B tokens instead of 3B (about 8 days, estimate) | decide the budget before starting: it sets the learning rate curve |
+| `--anneal-share 0.6 --anneal-from 0.85` | for the last part of the run, takes this share of windows from well-kept repositories | resume check `--extras` |
+| `--mtp-heads 2 --mtp-weight 0.2` | in training only, extra heads also predict later tokens | probe `--mtp-heads 2`, resume check `--extras` |
+| `--compile-blocks` | `torch.compile` on every block | probe `--compile-blocks`, resume check `--extras`, compare tokens/s |
+| `--adapter-rank 16` | mixture only: low-rank corrections to the shared attention projections, stored and swapped with each expert | probed training everything (`probe-results.md`, run 10); not yet with `--freeze-core` |
+| `--train-final-norm` | with `--freeze-core`, also trains the last norm (it is shared, so each specialist then has its own copy of the core) | compare below |
+| `--profile 5` | writes the time per operation of 5 steps to `<run>/profile.txt` | |
+
+Only a checkpoint written by the same settings resumes. A core checkpoint without adapters can start an `--adapter-rank` run
+through `--init-from`.
+
+**Specialists.** `--schedule specialist`: 300M tokens, 4k (70%), 32k (25%), 128k (5%), peak learning rate 1e-4, quality share
+0.3. All of these are guesses. `--lr`, `--total-tokens` and `--quality-share` override them.
+
+`scripts/compare-specialists.py` trains the variants for one language from one core (mixture: `full`, `frozen`, `frozen-norm`,
+`frozen-adapters`; dense: `full`) and compares them with the core on perplexity and fill-in-the-middle (`docs/eval.md`). A
+smaller `--total-tokens` gives an early, rough answer. To compare dense with mixture, run it once for each core.
+
+**Averaging.** `scripts/average-checkpoints.py` averages checkpoints of one run into a file that the evals and `--init-from` can
+read, but `--resume` cannot. Raise `--keep` during the run to have more than 3.
+
+**Self-training.** `scripts/self-train-data.py` samples solutions and keeps those whose tests pass in the sandbox. It needs a
+file of tasks with tests, which the project does not have yet; benchmark tasks are refused. Worth doing only once a model solves
+some tasks at all.
+
+## Profile of the 4k stage (2026-12-08)
+
+```
+.venv/bin/python scripts/train.py --name profile --preset large --mixture --profile 5 --stop-after 10
+```
+
+Large mixture, 5 steps (8 windows of 4k each) after 4 warm-up steps. GPU kernels ran for 12.7 s of the 12.95 s profiled, so the
+GPU is the limit, not Python or data loading.
+
+| GPU work | Share of kernel time |
+|---|---|
+| matrix multiplies | 47% |
+| attention (forward 8%, backward 14%) | 22% |
+| tensor copies and type conversions | 8% |
+| loss softmax, forward and backward | 5% |
+| everything else, mostly elementwise | 18% |
+
+At the time of this profile, gradient checkpointing computed the forward pass twice; it is now off at 4k (`probe-results.md`,
+run 11), which this table does not reflect. `--compile-blocks` mainly reduces overhead outside the matrix multiplies and
+attention, so expect little from it (estimate). One short run on a cool GPU, with profiler overhead.
+
+## 4k stage in the trainer, checkpointing off (2026-12-08)
+
+```
+.venv/bin/python scripts/train.py --name speed --preset large --mixture --log-every 1 --stop-after 20
+```
+
+| Steps | Tokens/s | Peak reserved |
+|---|---|---|
+| 2-10 | 15,400-15,600 | 4.74-4.75 GiB |
+| 11-20 | falling from 15,300 to 13,800 | 4.75 GiB |
+
+The peak is 0.65 GiB above the probe's (run 11) and leaves about 2.9 GiB free. The speed was still falling when the run stopped
+(cause not checked, thermal throttling is likely), so the sustained rate is unknown. The resume check with `--extras` passes.
+
 ## Memory check (2026-12-07, RTX 4070 Laptop)
 
 ```
@@ -64,6 +154,9 @@ weights identical to an uninterrupted run (largest difference 0.0), and every st
 The first version failed when stopped after step 7 (largest weight difference 3.5e-4 dense, 6.5e-5 mixture). The trainer
 now calls `torch._dynamo.reset()` at the start of each stage, and the same case matches exactly. The likely cause is that
 kernels compiled after another sequence length round differently from kernels compiled first.
+
+Repeated 2026-12-08 after the optional features were added: dense and mixture, and with `--extras` annealing, multi-token
+heads, compiled blocks and adapters. All identical. `tests/loader-test.py` and `tests/tools-test.py` pass.
 
 ## Short run, small preset (2026-12-07)
 
@@ -94,7 +187,9 @@ token count. Differences between languages are not a quality ranking: each langu
 
 ## Not tested yet
 
-- A training run with `--docs-share`, and the resume check since the option was added (loader and trainer changed).
+- A training run with `--docs-share` or `--quality-share`.
+- A real training run with any optional feature above (they pass the resume check on the tiny preset), and every eval tool other than
+  perplexity.
 - Resume inside the 128k stage (activation offload) or with the `small`, `base` or `large` presets.
 - Expert training (`--freeze-core`, `--init-from`).
 - A real SIGTERM from the idle runner (the check uses `--stop-after`, which sets the same stop flag).

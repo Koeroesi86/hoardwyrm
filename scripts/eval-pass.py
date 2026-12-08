@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Greedy pass@1 on HumanEval (Python) and its MultiPL-E translations, running the solutions in a sandbox.
+
+  python scripts/eval-pass.py fetch                     # once: writes data/benchmarks/tasks/<language>.jsonl
+  python scripts/eval-pass.py run --checkpoint checkpoints/<run>/step-XXXXXXXX.pt
+
+These tasks are for evaluation only: never train on them (scripts/self-train-data.py refuses them).
+A small pretrained model will score near zero; use the number to compare checkpoints.
+"""
+
+import os
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+import argparse
+import json
+from datetime import datetime
+from pathlib import Path
+
+import torch
+from tokenizers import Tokenizer
+
+from hoardwyrm.generate import continueIds, loadForInference, useLanguage
+from hoardwyrm.model import Model, buildMasks
+from hoardwyrm.sandbox import passes, requireRunner
+from hoardwyrm.tasks import PYTHON_STOPS, cutAtStop, program, promptText, readTasks
+
+ROOT = Path(__file__).resolve().parent.parent
+TASKS = ROOT / "data" / "benchmarks" / "tasks"
+TOKENIZER = ROOT / "tokenizer" / "tokenizer.json"
+
+
+def humanEvalTask(row: dict) -> dict:
+    return {"id": row["task_id"], "prompt": row["prompt"], "tests": f"{row['test']}\ncheck({row['entry_point']})\n", "stop": PYTHON_STOPS}
+
+
+def multiplETask(row: dict) -> dict:
+    return {"id": row["name"], "prompt": row["prompt"], "tests": row["tests"], "stop": list(row["stop_tokens"])}
+
+
+# language -> (dataset repo, parquet name pattern, row converter)
+SOURCES = {
+    "python": ("openai/openai_humaneval", "openai_humaneval/*.parquet", humanEvalTask),
+    "typescript": ("nuprl/MultiPL-E", "humaneval-ts/*.parquet", multiplETask),
+    "go": ("nuprl/MultiPL-E", "humaneval-go/*.parquet", multiplETask),
+    "rust": ("nuprl/MultiPL-E", "humaneval-rs/*.parquet", multiplETask),
+}
+
+
+def fetchLanguage(language: str) -> None:
+    from fnmatch import fnmatch
+
+    import pyarrow.parquet as pq
+    from huggingface_hub import HfApi, hf_hub_download
+
+    repo, pattern, convert = SOURCES[language]
+    names = [name for name in HfApi().list_repo_files(repo, repo_type="dataset") if fnmatch(name, pattern)]
+    rows = [convert(row) for name in names for row in pq.read_table(hf_hub_download(repo, name, repo_type="dataset")).to_pylist()]
+    (TASKS / f"{language}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    print(f"{language}: {len(rows)} tasks")
+
+
+def fetch(args: argparse.Namespace) -> None:
+    TASKS.mkdir(parents=True, exist_ok=True)
+    for language in args.languages:
+        fetchLanguage(language)
+
+
+def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, masks: dict, args: argparse.Namespace) -> bool:
+    prompt = [tokenizer.token_to_id(f"<|lang:{language}|>"), *tokenizer.encode(promptText(language, task), add_special_tokens=False).ids]
+    if len(prompt) + args.maxNew > args.seqLen:
+        return False  # counted as unsolved
+    eos = tokenizer.token_to_id("<|endoftext|>")
+
+    def isDone(new: list[int]) -> bool:
+        text = tokenizer.decode(new)
+        return new[-1] == eos or cutAtStop(text, task["stop"]) != text
+
+    new = continueIds(model, prompt, masks, args.seqLen, args.maxNew, isDone)
+    completion = tokenizer.decode([token for token in new if token != eos])
+    return passes(language, program(task, completion), args.toolchain)
+
+
+def evaluate(model: Model, saved: dict, tokenizer: Tokenizer, language: str, masks: dict, args: argparse.Namespace) -> dict:
+    useLanguage(model, saved, language)
+    tasks = readTasks(TASKS / f"{language}.jsonl")[: args.limit]
+    solved = [task["id"] for task in tasks if solves(model, tokenizer, language, task, masks, args)]
+    return {"tasks": len(tasks), "passAt1": len(solved) / len(tasks), "solved": solved}
+
+
+def run(args: argparse.Namespace) -> None:
+    if not torch.cuda.is_available():
+        raise SystemExit("CUDA is not available")
+    for language in args.languages:
+        requireRunner(language, args.toolchain)
+    device = torch.device("cuda")
+    model, saved = loadForInference(args.checkpoint)
+    model.to(device).eval()
+    masks = buildMasks(args.seqLen, model.cfg.window, device)
+    tokenizer = Tokenizer.from_file(str(TOKENIZER))
+    results = {language: evaluate(model, saved, tokenizer, language, masks, args) for language in args.languages}
+    for language, entry in results.items():
+        print(f"{language:<12}{entry['tasks']:>6} tasks   pass@1 {entry['passAt1']:.1%}")
+    output = args.output or ROOT / "results" / f"pass-{datetime.now():%Y%m%d-%H%M%S}.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "languages": results}, indent=2))
+    print(f"\nWrote {output}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True)
+    for name, handler in (("fetch", fetch), ("run", run)):
+        command = commands.add_parser(name)
+        command.add_argument("--languages", nargs="+", choices=SOURCES, default=list(SOURCES))
+        command.set_defaults(handler=handler)
+    runner = commands.choices["run"]
+    runner.add_argument("--checkpoint", type=Path, required=True)
+    runner.add_argument("--limit", type=int, default=None, help="only the first N tasks per language")
+    runner.add_argument("--seq-len", dest="seqLen", type=int, default=2048)
+    runner.add_argument("--max-new", dest="maxNew", type=int, default=384)
+    runner.add_argument("--toolchain", type=Path, nargs="+", default=[], help="toolchain directories outside /usr (their bin/ is added to PATH)")
+    runner.add_argument("--output", type=Path, default=None)
+    args = parser.parse_args()
+    args.handler(args)
+
+
+if __name__ == "__main__":
+    main()

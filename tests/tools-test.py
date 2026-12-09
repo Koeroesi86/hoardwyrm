@@ -403,5 +403,147 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(generate(model, prompt, 1024, 6, lambda new: False), generate(model, prompt, 1024, 6, lambda new: False))
 
 
+class QualityTest(unittest.TestCase):
+    """Model-rated quality (scripts/hoardwyrm/quality.py) on synthetic shards where token range 100-199 is "good" and 300-399 "junk"."""
+
+    VOCAB = 512
+
+    def writeShard(self, directory: Path, ranges: list[tuple[int, int]], docs: list[bool] | None = None) -> Path:
+        import numpy as np
+
+        rng = np.random.default_rng(0)
+        documents = [rng.integers(low, high, 3000) for low, high in ranges]
+        path = directory / "train-pack-00000.bin"
+        np.concatenate(documents).astype(np.uint16).tofile(path)
+        np.save(path.with_suffix(".idx.npy"), np.concatenate([[0], np.cumsum([len(d) for d in documents])]))
+        np.save(path.with_suffix(".docs.npy"), np.array(docs or [False] * len(ranges)))
+        return path
+
+    def planted(self, count: int = 300):
+        import numpy as np
+
+        rng = np.random.default_rng(1)
+        good = rng.integers(100, 200, (count, 1024))
+        junk = rng.integers(300, 400, (count, 1024))
+        return np.concatenate([good, junk]), np.array([5.0] * count + [1.0] * count)
+
+    def testRatingsAreParsedStrictly(self):
+        from hoardwyrm.quality import parseRating
+
+        self.assertEqual([parseRating(text) for text in ("4", " 5.\n", "3 out of 5", "6", "", "ok 4")], [4, 5, None, None, None, None])
+
+    def testClassifierRecoversAPlantedSignal(self):
+        import numpy as np
+
+        from hoardwyrm.quality import evaluate, fitClassifier, saveClassifier, loadClassifier, windowScore
+
+        windows, ratings = self.planted()
+        held = np.arange(len(ratings)) % 5 == 0
+        model = fitClassifier(windows[~held], ratings[~held], self.VOCAB, epochs=10)
+        result = evaluate(model, windows[held], ratings[held])
+        self.assertGreater(result["pearson"], 0.95)
+        self.assertGreater(result["aucGood"], 0.99)
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            saveClassifier(model, Path(directory) / "c.npz", {})
+            again = loadClassifier(Path(directory) / "c.npz")
+        self.assertEqual(windowScore(model, windows[0]), windowScore(again, windows[0]))
+
+    def testShardScoresFollowTheDocumentsAndKeepTheirOrder(self):
+        import tempfile
+
+        import numpy as np
+
+        from hoardwyrm.quality import fitClassifier, scoreShard, windowStarts
+
+        windows, ratings = self.planted()
+        model = fitClassifier(windows, ratings, self.VOCAB, epochs=10)
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.writeShard(Path(directory), [(100, 200), (300, 400), (100, 200)])
+            scores = scoreShard(model, path)
+        self.assertEqual(scores.dtype, np.float16)
+        self.assertEqual(len(scores), 3)
+        self.assertGreater(float(scores[0]), float(scores[1]) + 0.5)
+        self.assertGreater(float(scores[2]), float(scores[1]) + 0.5)
+        self.assertEqual(windowStarts(500), [0])
+        self.assertEqual(len(windowStarts(100000)), 8)
+        self.assertEqual(windowStarts(100000)[-1], 100000 - 1024)
+
+    def testSamplingSkipsControlTokensAndDocsDocuments(self):
+        import tempfile
+
+        import numpy as np
+
+        from hoardwyrm.quality import WINDOW, sampleLanguage
+
+        with tempfile.TemporaryDirectory() as directory:
+            language = Path(directory) / "go"
+            language.mkdir()
+            path = self.writeShard(language, [(100, 200), (300, 400), (500, 510)], [False, False, True])
+            tokens = np.memmap(path, dtype=np.uint16, mode="r+")
+            tokens[100:104] = 7  # control tokens inside the first document
+            tokens.flush()
+            rows = sampleLanguage(language, 40, np.array([7]), seed=0)
+            again = sampleLanguage(language, 40, np.array([7]), seed=0)
+        self.assertEqual(len(rows), 40)
+        self.assertEqual([row["id"] for row in rows], [row["id"] for row in again])
+        self.assertTrue(all(len(row["tokens"]) == WINDOW and 7 not in row["tokens"] for row in rows))
+        self.assertTrue(all(max(row["tokens"]) < 500 for row in rows), "documents from data-docs.py are not sampled")
+
+    def testRaterClientHandlesAnswersAndFailures(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        from hoardwyrm.quality import isLocal, rate
+
+        answers = iter(["4", "great code", "2"])
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                body = json.dumps({"choices": [{"message": {"content": next(answers)}}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        results = [rate(url, "m", "x = 1", 16, 5) for _ in range(3)]
+        server.shutdown()
+        server.server_close()
+        self.assertEqual(results, [(True, 4), (True, None), (True, 2)])
+        self.assertEqual(seen[0]["temperature"], 0)
+        self.assertEqual(seen[0]["messages"][1]["content"], "x = 1")
+        self.assertEqual(rate(url, "m", "x", 16, 1), (False, None))
+        self.assertTrue(isLocal(url))
+        self.assertFalse(isLocal("https://api.example.com/v1/chat/completions"))
+
+    def testSummaryComparesStarredRepositoriesWithTheRest(self):
+        import tempfile
+
+        import numpy as np
+
+        from hoardwyrm.loader import SIGNALS
+        from hoardwyrm.quality import summarize
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.writeShard(Path(directory), [(100, 200), (300, 400)])
+            np.save(path.with_suffix(".quality.npy"), np.array([0.9, 0.2], dtype=np.float16))
+            signals = np.zeros(2, dtype=SIGNALS)
+            signals["stars"], signals["tests"] = [50, 0], [True, False]
+            np.save(path.with_suffix(".signals.npy"), signals)
+            result = summarize(Path(directory))
+        self.assertAlmostEqual(result["meanStarredWithTests"], 0.9, places=2)
+        self.assertAlmostEqual(result["meanOthers"], 0.2, places=2)
+        self.assertEqual(result["documents"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

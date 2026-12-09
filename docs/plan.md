@@ -12,8 +12,12 @@ Legend: **[you]** needs your action, **[me]** I can do it, **Done when** is the 
 |---|---|
 | 0 Probe | done (measured; `docs/probe-results.md`). README checkbox is still open, tick it. |
 | 1 Tokenizer | done (`docs/tokenizer.md`) |
-| 2 Data pipeline | filter, exact dedup, repo packing done; tokenize and shard running (`docs/data-pack.md`); extra sources and quality filtering to settle before training (item 8) |
-| 3-7 | not started |
+| 2 Data pipeline | filter, exact dedup, repo packing, tokenize and shard done; official docs and fundamentals imported (`docs/data-sources.md`, 0.04-0.17% of the data). The model-rated quality classifier is built and tested but has no ratings yet (`docs/quality.md`); the core run started without it |
+| 3 Training script | done (`docs/training.md`) |
+| 4 Core pretraining | running: `l-core` (`large` mixture, 3B tokens, 4k stage, step 9,919 of 89,493 evaluated); trained on code plus `--docs-share 0.01`, without `--quality-share` or annealing |
+| 5 Eval harness | perplexity, FIM, retrieval and repo-level evals have run on the core; pass@1 written; KV-cache decoder measured (`docs/eval.md`) |
+| 6 Specialization | vocabulary trimming and the specialist schedule written, not run on real specialists |
+| 7 Export | not started |
 
 ## Step 2: Data pipeline (source: `bigcode/the-stack-dedup`)
 
@@ -149,7 +153,7 @@ Do first: the tokenizer recheck, the resume-exactness test, and the adapter idea
 
 Suggested start: packing with document masking, a warmup-stable-decay schedule, weight averaging, and multi-token prediction. They are cheap and mostly independent, and each can be checked with a short run against a baseline. Distillation and quantization come after the first model exists.
 
-## Model-rated data quality (later stage, after the eval harness; not committed)
+## Model-rated data quality (tooling built; no ratings yet, `docs/quality.md`)
 
 Idea: use a language model to rate a sample of the training files, then apply the ratings to everything with a cheap classifier. Judgement, not measured.
 

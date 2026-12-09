@@ -232,12 +232,12 @@ Per-step tasks, prerequisites and exit checks: `docs/plan.md`.
 
 - [x] **0. Probe**: run `scripts/memory-probe.py`, record results in `docs/probe-results.md`, pick the preset and max context.
 - [x] **1. Tokenizer**: 32k byte-level BPE on TypeScript, Python, Rust, Go (`scripts/tokenizer.py`, see `docs/tokenizer.md`). Retrained on the deduplicated data (v2, 32 reserved tags); retrain again before adding languages.
-- [ ] **2. Data pipeline** (filter, exact dedup, repo packing done; tokenize and shard done, `docs/data-tokenize.md`; extra sources and quality filter to settle before training, see `docs/data-sources.md`): language-tagged shards, license filtering, near-dedup (measured, not needed), repo-level packing in dependency order, FIM transform, a separate long-document set for the 32k/128k stages.
+- [ ] **2. Data pipeline** (filter, exact dedup, repo packing, tokenize and shard done, `docs/data-tokenize.md`; official docs and fundamentals imported, `docs/data-sources.md`; the model-rated quality classifier is built and tested (`scripts/quality.py`, `docs/quality.md`) but has no ratings, so the core run started without it): language-tagged shards, license filtering, near-dedup (measured, not needed), repo-level packing in dependency order, FIM transform, a separate long-document set for the 32k/128k stages.
 - [ ] **3. Training script** (`scripts/train.py` done: resume, checkpoints, curriculum, loss by position, `docs/training.md`; RoPE base schedule missing).
-- [ ] **4. Core pretraining**: ~3B tokens for ~150M params (about 20 tokens per parameter).
+- [ ] **4. Core pretraining**: ~3B tokens for ~150M params (about 20 tokens per parameter). Running as `l-core` (`large` mixture) with `--docs-share 0.01`; evaluated at step 9,919 of 89,493 (`docs/training.md`, `docs/eval.md`). No quality share or annealing yet.
 - [ ] **5. Evaluation harness** (per-language perplexity done, `scripts/eval.py`; fill-in-the-middle run on the core; pass@1 and long-context retrieval (`scripts/eval-retrieval.py`) written, not yet run on a core checkpoint, `docs/eval.md`): per-language perplexity, MultiPL-E / HumanEval-style pass@1, repo-level completion (`scripts/eval-repo.py`, CrossCodeEval-like, run on the core: repository files cut the line loss by 0.3-0.4 nats), synthetic long-context retrieval.
 - [ ] **6. Specialization**: per-language continued pretraining, vocab trimming, compare against the core (`specialist` schedule and `scripts/compare-specialists.py` written but not yet run; vocab trimming written (`scripts/vocab-trim.py`, `docs/vocab-trim.md`): saves only 2-6M parameters).
-- [ ] **7. Inference/export**: a loader that runs on 8GB. Custom hybrid attention is not supported by llama.cpp out of the box, so decide whether to keep a standard-architecture variant.
+- [ ] **7. Inference/export**: a KV-cache decoder exists (`scripts/hoardwyrm/decode.py`; 128k prompt, 4.17 GiB peak, 141 tokens/s decoding at step 9,919, `docs/eval.md`); a loader that runs on 8GB. Custom hybrid attention is not supported by llama.cpp out of the box, so decide whether to keep a standard-architecture variant.
 
 ## Open decisions
 

@@ -13,12 +13,10 @@ import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
-import importlib.util
 import json
 import math
 import random
 import zlib
-from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -27,6 +25,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import torch
 
+from hoardwyrm.encoding import Encoder
 from hoardwyrm.generate import continuationLoss, continueIds, loadForInference, useLanguage
 from hoardwyrm.model import Model, buildMasks
 
@@ -34,14 +33,6 @@ ROOT = Path(__file__).resolve().parent.parent
 MIN_LINES = 5
 LINE_CHARS = range(8, 121)
 MAX_NEW = 64
-
-
-def tokenizeModule():
-    """scripts/data-tokenize.py, for the document format the model was trained on."""
-    spec = importlib.util.spec_from_file_location("dataTokenize", ROOT / "scripts" / "data-tokenize.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @dataclass(frozen=True)
@@ -83,20 +74,11 @@ def buildTasks(directory: Path, count: int) -> list[Task]:
     return [task for shard in shards for task in shardTasks(shard, perShard)][:count]
 
 
-class Encoder:
-    def __init__(self, language: str):
-        self.module = tokenizeModule()
-        self.tokenizer = self.module.loadTokenizer()
-        self.module.initSpecials()
-        self.tag = self.tokenizer.token_to_id(f"<|lang:{language}|>")
-
-    def encode(self, text: str) -> list[int]:
-        return self.tokenizer.encode(self.module.sanitize(text, Counter()), add_special_tokens=False).ids
-
+class FimEncoder(Encoder):
     def prompt(self, task: Task, budget: int) -> list[int]:
         """The training format (tag, header, prefix, suffix, middle marker), keeping the text nearest the line."""
         special = self.module.SPECIAL
-        header = self.encode(f"\n### file: {task.path}\n")
+        header = self.header(task.path)
         room = budget - len(header) - 4
         suffix = self.encode(task.suffix)[: room // 4]
         before = self.encode(task.prefix)
@@ -104,7 +86,7 @@ class Encoder:
         return [self.tag, *header, special["fimPrefix"], *prefix, special["fimSuffix"], *suffix, special["fimMiddle"]]
 
 
-def runTask(model: Model, encoder: Encoder, task: Task, masks: dict, seqLen: int) -> tuple[bool, float] | None:
+def runTask(model: Model, encoder: FimEncoder, task: Task, masks: dict, seqLen: int) -> tuple[bool, float] | None:
     """(exact match, loss of the true line); None when the line is too long in tokens."""
     middle = encoder.encode(task.line)
     if len(middle) > MAX_NEW:
@@ -122,7 +104,7 @@ def runTask(model: Model, encoder: Encoder, task: Task, masks: dict, seqLen: int
 
 def evaluate(model: Model, saved: dict, language: str, masks: dict, args: argparse.Namespace) -> dict:
     useLanguage(model, saved, language)
-    encoder = Encoder(language)
+    encoder = FimEncoder(language)
     results = (runTask(model, encoder, task, masks, args.seqLen) for task in buildTasks(args.data / language, args.tasks))
     done = [result for result in results if result]
     return {"tasks": len(done), "exact": sum(exact for exact, _ in done) / len(done), "loss": sum(loss for _, loss in done) / len(done)}

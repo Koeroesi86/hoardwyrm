@@ -75,5 +75,98 @@ class ToolsTest(unittest.TestCase):
             loadWeights(tinyModel(), {"model": {}})
 
 
+class FakeEncoder:
+    """One token per byte, so positions can be counted by hand."""
+
+    tag = 1
+
+    def encode(self, text: str) -> list[int]:
+        return list(text.encode())
+
+    def header(self, path: str) -> list[int]:
+        return self.encode(f"\n### file: {path}\n")
+
+
+class RetrievalTest(unittest.TestCase):
+    def setUp(self):
+        self.script = loadScript("eval-retrieval")
+        self.encoder = FakeEncoder()
+
+    def testEveryLanguageHasATemplateThatFillsInBothNameAndValue(self):
+        for language, template in self.script.TEMPLATES.items():
+            needle = self.script.render(template.needle, "LIMIT_ABCDE", "12345")
+            query = self.script.render(template.query, "LIMIT_ABCDE")
+            self.assertIn("LIMIT_ABCDE", needle, language)
+            self.assertIn("12345", needle, language)
+            self.assertIn("LIMIT_ABCDE", query, language)
+            self.assertNotIn("{name}", needle + query, language)
+            self.assertNotIn("12345", query, language)
+
+    def testCaseIsTheSameEveryTimeAndEndsWithItsValue(self):
+        template = self.script.TEMPLATES["python"]
+        first = self.script.makeCase(self.encoder, template, "python", 3)
+        again = self.script.makeCase(self.encoder, template, "python", 3)
+        other = self.script.makeCase(self.encoder, template, "python", 4)
+        self.assertEqual(first, again)
+        self.assertNotEqual(first.value, other.value)
+        value = bytes(first.value).decode()
+        self.assertRegex(value, r"^ \d{5}$")
+        self.assertIn(value.strip(), bytes(first.needle).decode())
+
+    def testValueIsNotInTheQuery(self):
+        case = self.script.makeCase(self.encoder, self.script.TEMPLATES["rust"], "rust", 0)
+        self.assertNotIn(bytes(case.value).decode().strip(), bytes(case.query).decode())
+
+    def testSplitRefusesAValueThatMergesIntoTheQueryToken(self):
+        class Merging(FakeEncoder):
+            def encode(self, text: str) -> list[int]:
+                return [0] if text.endswith("==") else super().encode(text)
+
+        self.assertIsNone(self.script.splitValue(Merging(), "x ==", " 1"))
+
+    def testNeedleGoesToTheFileBoundaryNearestTheDepth(self):
+        files = [[10] * 10, [11] * 10, [12] * 10, [13] * 10]
+        for depth, before in ((0.0, 0), (0.24, 1), (0.5, 2), (0.74, 3), (1.0, 4)):
+            ids = self.script.assemble(1, files, [99, 99], depth, [7])
+            self.assertEqual(ids[0], 1)
+            self.assertEqual(ids[-1], 7)
+            self.assertEqual(ids.index(99), 1 + 10 * before, depth)
+            self.assertEqual(len(ids), 1 + 40 + 2 + 1)
+
+    def testControlHasNoNeedleAndKeepsTheFilesAndQuery(self):
+        files = [[10] * 10, [11] * 10]
+        self.assertEqual(self.script.assemble(1, files, None, 0.5, [7]), [1, *[10] * 10, *[11] * 10, 7])
+
+    def testHaystackFitsTheBudgetSkipsLongFilesAndWrapsAround(self):
+        repos = [[("a.py", "x" * 50)], [("b.py", "y" * 10), ("c.py", "z" * 10)]]
+        header = len(self.encoder.header("b.py"))
+        files = self.script.haystackFiles(self.encoder, repos, 1, 2 * (header + 10) + 5, 100)
+        self.assertEqual(len(files), 2)  # b and c fit; a (wrapped round) does not
+        self.assertLessEqual(sum(map(len, files)), 2 * (header + 10) + 5)
+        skipping = self.script.haystackFiles(self.encoder, repos, 0, 2 * (header + 10), header + 10)
+        self.assertEqual(len(skipping), 2)  # a is longer than the limit
+
+    def testHaystackStopsWithAnErrorWhenThereIsNotEnoughText(self):
+        with self.assertRaises(SystemExit):
+            self.script.haystackFiles(self.encoder, [[("a.py", "x")]], 0, 10_000, 10_000)
+
+    def testScoreCountsExactWhenEveryTokenIsTheMostLikely(self):
+        from hoardwyrm.generate import continuationScore
+        from hoardwyrm.model import buildMasks
+
+        model = tinyModel().eval()
+        masks = buildMasks(128, model.cfg.window, torch.device("cpu"))
+        prompt = list(range(1, 20))
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            hidden = model.encode(torch.tensor([prompt + [0] * 109]), masks)
+            logits = torch.nn.functional.linear(hidden[0, len(prompt) - 1], model.embed.weight).float()
+        best = int(logits.argmax())
+        loss, exact = continuationScore(model, prompt, [best], masks, 128)
+        self.assertTrue(exact)
+        worst = int(logits.argmin())
+        self.assertFalse(continuationScore(model, prompt, [worst], masks, 128)[1])
+        self.assertGreater(continuationScore(model, prompt, [worst], masks, 128)[0], loss)
+
+
 if __name__ == "__main__":
     unittest.main()

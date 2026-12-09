@@ -53,10 +53,18 @@ def continueIds(
 
 
 @torch.no_grad()
-def continuationLoss(model: Model, prompt: list[int], continuation: list[int], masks: dict, length: int) -> float:
-    """Mean cross-entropy in nats of the continuation's tokens, given the prompt."""
+def continuationScore(model: Model, prompt: list[int], continuation: list[int], masks: dict, length: int) -> tuple[float, bool]:
+    """(mean cross-entropy in nats of the continuation's tokens given the prompt, whether greedy decoding would write it exactly).
+    One forward pass for both: greedy decoding writes the continuation exactly when every token is the most likely one given the
+    true text before it."""
     device = model.embed.weight.device
+    target = torch.tensor(continuation, device=device)
     with torch.autocast(device.type, dtype=torch.bfloat16):
         hidden = model.encode(paddedBuffer(prompt + continuation, length, device), masks)
-        logits = F.linear(hidden[0, len(prompt) - 1 : len(prompt) + len(continuation) - 1], model.embed.weight)
-    return F.cross_entropy(logits.float(), torch.tensor(continuation, device=device)).item()
+        logits = F.linear(hidden[0, len(prompt) - 1 : len(prompt) + len(continuation) - 1], model.embed.weight).float()
+    return F.cross_entropy(logits, target).item(), bool((logits.argmax(-1) == target).all())
+
+
+def continuationLoss(model: Model, prompt: list[int], continuation: list[int], masks: dict, length: int) -> float:
+    """Mean cross-entropy in nats of the continuation's tokens, given the prompt."""
+    return continuationScore(model, prompt, continuation, masks, length)[0]

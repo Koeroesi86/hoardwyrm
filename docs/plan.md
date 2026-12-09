@@ -62,7 +62,7 @@ Open: total GPU time budget [you]. Three to four days of continuous running is r
 1. Per-language held-out perplexity, by position bucket [me].
 2. HumanEval-style and MultiPL-E pass@1 for Python, TypeScript, Rust, Go, with a sandboxed executor [me]. Small models score low; use it for comparison, not as an absolute.
 3. Repo-level completion (RepoBench / CrossCodeEval style) and FIM exact-match [me].
-4. Synthetic long-context retrieval (needle in a haystack at 8k, 32k, 128k) to choose the global-layer count (4 vs 6) [me].
+4. Synthetic long-context retrieval (needle in a haystack at 8k, 32k, 128k) to choose the global-layer count (4 vs 6) [me]. Written: `scripts/eval-retrieval.py`.
 5. Results table in `docs/eval-results.md` [me].
 
 Done when: one command evaluates any checkpoint and writes a table.

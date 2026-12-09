@@ -15,6 +15,24 @@ One line is removed from a file of an eval repository (from `data/packed`) and t
 and after. Reported per language: exact match of the greedy completion, and the loss of the true line. The tasks are the same on
 every run while `data/packed`, `--tasks` and `--seq-len` stay the same, so a data rebuild changes them.
 
+## Long-context retrieval: `scripts/eval-retrieval.py`
+
+Whole files from eval repositories (the training document format) fill the context. One extra file is hidden in them at a given
+depth and defines a constant under a random name (`SEED_RABGG = 66173`). The text ends with a test file that imports the constant
+and compares it with a number; the model has to write the number. Per language, context length and depth it reports the exact
+match of the greedy completion and the loss of the true value in nats. The control is the same text without the hidden file: its
+loss is the cost of guessing a random 5-digit number, so the gap to the other columns is what the model took from the context.
+Each case is one forward pass (exact match is read from the same pass: greedy decoding writes the value exactly when every token
+is the most likely one), so there is no generation and no KV cache involved. The cases depend only on language and index, so
+runs are comparable. Defaults: 10 cases, lengths 4096, 32768 and 131072, depths 0, 0.25, 0.5, 0.75, 1.
+
+```
+.venv/bin/python scripts/eval-retrieval.py --checkpoint checkpoints/<run>/step-XXXXXXXX.pt
+```
+
+Contexts longer than the model has been trained on are expected to fail, so use 4096 only until the 32k and 128k stages have run
+(`--lengths 4096`). Runtime and the memory of a 128k forward pass without training state are not measured yet.
+
 ## pass@1: `scripts/eval-pass.py`
 
 `fetch` downloads HumanEval and the TypeScript, Go and Rust translations of MultiPL-E into `data/benchmarks/tasks/`; `run`
@@ -53,6 +71,37 @@ test programs.
 On the GPU, `eval-pass.py run --checkpoint checkpoints/s-smoke/step-00001491.pt --languages python typescript rust
 --limit 5` (node 26 passed with `--toolchain`) then ran end to end: 0 of 5 solved in each language. The TypeScript and Rust
 toolchains work in the sandbox; their task test programs have no reference solutions to check them with. Go is not installed.
+
+## Retrieval, CPU trial (2026-12-09)
+
+To find bugs: `s-smoke` (53M parameters), CPU, 3 cases, lengths 2048 and 4096, depths 0, 0.5, 1. Exact match was 0% everywhere.
+Loss in nats, control against the hidden file right before the question (depth 1): python 4.13 against 3.59 at 2048 and 4.36
+against 3.77 at 4096; go 4.29 against 3.64 and 4.12 against 3.70. At depths 0 and 0.5 the loss equalled the control. So the eval
+sees a small model use a fact that is a few tokens back and not one far back, which is what such a model should do; three cases
+say nothing more than that. The new tests are in `tests/tools-test.py`.
+
+## Retrieval on the core run, step 9,919 (2026-12-09)
+
+```
+.venv/bin/python scripts/eval-retrieval.py --checkpoint checkpoints/l-core/step-00009919.pt --lengths 4096
+.venv/bin/python scripts/eval-retrieval.py --checkpoint checkpoints/l-core/step-00009919.pt --lengths 131072 --tasks 1 --languages python
+```
+
+`l-core`, 10 cases per language at 4096 (exact match / loss in nats). Uniform guessing of the 5 digits would cost about 1.9 nats
+per value token (5 ln 10 / 6, computed); the control is above that because the model guesses with confidence.
+
+| 4096 | control | depth 0 | 0.25 | 0.5 | 0.75 | 1 |
+|---|---|---|---|---|---|---|
+| python | 0% / 3.06 | 0% / 1.42 | 0% / 1.07 | 0% / 1.13 | 0% / 1.06 | 20% / 0.62 |
+| typescript | 0% / 3.22 | 0% / 1.68 | 0% / 1.26 | 0% / 1.19 | 0% / 1.06 | 0% / 0.71 |
+| go | 0% / 2.66 | 0% / 0.94 | 50% / 0.59 | 40% / 0.58 | 70% / 0.46 | 50% / 0.44 |
+| rust | 0% / 2.56 | 0% / 1.42 | 10% / 1.05 | 0% / 1.03 | 0% / 0.94 | 20% / 0.54 |
+
+At 4096 the model uses the hidden file at every depth (loss 1 to 1.7 against 2.6 to 3.2), but it rarely copies the whole number
+exactly, except in Go. At 131072 (one Python case, not a result, only that the run works) the loss was 3.5 at every depth up to
+0.75, the same as the control, and 0.47 with exact match when the file was right before the question: the model has not learned
+to look far back yet, as expected before the 32k and 128k stages. The 128k forward pass ran on the laptop; its memory and time
+were not recorded. Results: `results/retrieval-20261209-065318.json` and `-065408.json`.
 
 ## Fill-in-the-middle on the core run, step 9,919 (2026-12-09)
 

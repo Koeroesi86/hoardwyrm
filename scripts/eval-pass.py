@@ -21,8 +21,9 @@ from pathlib import Path
 import torch
 from tokenizers import Tokenizer
 
+from hoardwyrm.encoding import tokenizerFor
 from hoardwyrm.generate import continueIds, loadForInference, useLanguage
-from hoardwyrm.model import Model, buildMasks
+from hoardwyrm.model import Model
 from hoardwyrm.sandbox import passes, requireRunner
 from hoardwyrm.tasks import PYTHON_STOPS, cutAtStop, program, promptText, readTasks
 
@@ -85,7 +86,7 @@ def check(args: argparse.Namespace) -> None:
         raise SystemExit(f"failed: {' '.join(failed)}")
 
 
-def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, masks: dict, args: argparse.Namespace) -> bool:
+def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, args: argparse.Namespace) -> bool:
     prompt = [tokenizer.token_to_id(f"<|lang:{language}|>"), *tokenizer.encode(promptText(language, task), add_special_tokens=False).ids]
     if len(prompt) + args.maxNew > args.seqLen:
         return False  # counted as unsolved
@@ -95,15 +96,15 @@ def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, masks:
         text = tokenizer.decode(new)
         return new[-1] == eos or cutAtStop(text, task["stop"]) != text
 
-    new = continueIds(model, prompt, masks, args.seqLen, args.maxNew, isDone)
+    new = continueIds(model, prompt, args.seqLen, args.maxNew, isDone)
     completion = tokenizer.decode([token for token in new if token != eos])
     return passes(language, program(task, completion), args.toolchain)
 
 
-def evaluate(model: Model, saved: dict, tokenizer: Tokenizer, language: str, masks: dict, args: argparse.Namespace) -> dict:
+def evaluate(model: Model, saved: dict, tokenizer: Tokenizer, language: str, args: argparse.Namespace) -> dict:
     useLanguage(model, saved, language)
     tasks = readTasks(TASKS / f"{language}.jsonl")[: args.limit]
-    solved = [task["id"] for task in tasks if solves(model, tokenizer, language, task, masks, args)]
+    solved = [task["id"] for task in tasks if solves(model, tokenizer, language, task, args)]
     return {"tasks": len(tasks), "passAt1": len(solved) / len(tasks), "solved": solved}
 
 
@@ -115,9 +116,8 @@ def run(args: argparse.Namespace) -> None:
     device = torch.device("cuda")
     model, saved = loadForInference(args.checkpoint)
     model.to(device).eval()
-    masks = buildMasks(args.seqLen, model.cfg.window, device)
-    tokenizer = Tokenizer.from_file(str(TOKENIZER))
-    results = {language: evaluate(model, saved, tokenizer, language, masks, args) for language in args.languages}
+    tokenizer = Tokenizer.from_file(str(tokenizerFor(args.checkpoint, saved) or TOKENIZER))
+    results = {language: evaluate(model, saved, tokenizer, language, args) for language in args.languages}
     for language, entry in results.items():
         print(f"{language:<12}{entry['tasks']:>6} tasks   pass@1 {entry['passAt1']:.1%}")
     output = args.output or ROOT / "results" / f"pass-{datetime.now():%Y%m%d-%H%M%S}.json"

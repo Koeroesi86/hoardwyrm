@@ -94,8 +94,13 @@ program per language, so a missing toolchain stops it instead of counting as fai
 
 ## Generation speed
 
-There is no KV cache (`scripts/hoardwyrm/generate.py`): each new token re-runs the whole `--seq-len` buffer. Expect these evals to
-be slow (estimate, not measured). Try `--tasks` or `--limit` with a small number first.
+Generation uses a KV cache (`scripts/hoardwyrm/decode.py`, used through `generate.py`). Global layers keep K/V for every
+position, sliding layers keep a ring of `window` positions. The prompt is prefilled with FlexAttention (padded to a multiple of
+1024); each new token is one SDPA step. On CPU with tiny models the cached logits match a full pass (`DecodeTest` in
+`tests/tools-test.py`, max difference below 0.05, ring wrap and adapters included). Not measured yet on the GPU: speed, peak memory
+and equality with the slow decoder on a trained checkpoint. Run
+`.venv/bin/python scripts/decode-bench.py --checkpoint checkpoints/<run>/step-XXXXXXXX.pt --compare` and record the table here.
+The cache for `large` at 131072 is about 0.4 GiB (arithmetic, not measured).
 
 ## Trial run on CPU (2026-12-08)
 

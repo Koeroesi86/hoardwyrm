@@ -35,7 +35,7 @@ from pathlib import Path, PurePosixPath
 import pyarrow.parquet as pq
 import torch
 
-from hoardwyrm.encoding import Encoder, splitValue
+from hoardwyrm.encoding import Encoder, splitValue, tokenizerFor
 from hoardwyrm.generate import continuationScore, loadForInference, useLanguage
 from hoardwyrm.model import Model, buildMasks
 
@@ -198,7 +198,7 @@ def summarize(scores: list[tuple[float, bool]]) -> dict[str, float]:
 
 def evaluate(model: Model, saved: dict, language: str, args: argparse.Namespace, device: torch.device) -> dict:
     useLanguage(model, saved, language)
-    encoder = Encoder(language)
+    encoder = Encoder(language, tokenizerFor(args.checkpoint, saved))
     maskFor = {length: buildMasks(length, model.cfg.window, device) for length in args.lengths}
     scores = {length: {condition: [] for condition in CONDITIONS} for length in args.lengths}  # (loss, exact, crossFile, context tokens)
     for task in buildTasks(args.data / language, args.tasks):

@@ -25,7 +25,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import torch
 
-from hoardwyrm.encoding import Encoder
+from hoardwyrm.encoding import Encoder, tokenizerFor
 from hoardwyrm.generate import continuationLoss, continueIds, loadForInference, useLanguage
 from hoardwyrm.model import Model, buildMasks
 
@@ -97,14 +97,14 @@ def runTask(model: Model, encoder: FimEncoder, task: Task, masks: dict, seqLen: 
     def isDone(new: list[int]) -> bool:
         return new[-1] == eos or "\n" in encoder.tokenizer.decode(new)
 
-    new = continueIds(model, prompt, masks, seqLen, MAX_NEW, isDone)
+    new = continueIds(model, prompt, seqLen, MAX_NEW, isDone)
     produced = encoder.tokenizer.decode([token for token in new if token != eos]).split("\n")[0]
     return produced.rstrip() == task.line.rstrip(), continuationLoss(model, prompt, middle, masks, seqLen)
 
 
 def evaluate(model: Model, saved: dict, language: str, masks: dict, args: argparse.Namespace) -> dict:
     useLanguage(model, saved, language)
-    encoder = FimEncoder(language)
+    encoder = FimEncoder(language, tokenizerFor(args.checkpoint, saved))
     results = (runTask(model, encoder, task, masks, args.seqLen) for task in buildTasks(args.data / language, args.tasks))
     done = [result for result in results if result]
     return {"tasks": len(done), "exact": sum(exact for exact, _ in done) / len(done), "loss": sum(loss for _, loss in done) / len(done)}

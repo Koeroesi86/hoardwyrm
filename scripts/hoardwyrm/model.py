@@ -149,7 +149,8 @@ class Attention(nn.Module):
         self.qNorm = FusedRmsNorm(cfg.headDim)
         self.kNorm = FusedRmsNorm(cfg.headDim)
 
-    def forward(self, x, cos, sin, blockMask, adapter=None):
+    def project(self, x, cos, sin, adapter=None):
+        """Queries (batch, heads, positions, headDim) and keys and values (batch, kvHeads, positions, headDim), keys and queries with RoPE."""
         cfg = self.cfg
         b, t, _ = x.shape
         queries = self.q(x) if adapter is None else self.q(x) + adapter.qUp(adapter.qDown(x))
@@ -157,9 +158,17 @@ class Attention(nn.Module):
         k, v = self.kv(x).view(b, t, 2, cfg.nKvHeads, cfg.headDim).unbind(2)
         q = normRope(q, self.qNorm.weight, self.qNorm.eps, cos, sin)
         k = normRope(k.transpose(1, 2), self.kNorm.weight, self.kNorm.eps, cos, sin)
-        out = compiledFlexAttention(q, k, v.transpose(1, 2), block_mask=blockMask, enable_gqa=True)
+        return q, k, v.transpose(1, 2)
+
+    def finish(self, out, adapter=None):
+        """The attention output (batch, heads, positions, headDim) back to the residual stream's width."""
+        b, _, t, _ = out.shape
         merged = out.transpose(1, 2).reshape(b, t, -1)
         return self.o(merged) if adapter is None else self.o(merged) + adapter.oUp(adapter.oDown(merged))
+
+    def forward(self, x, cos, sin, blockMask, adapter=None):
+        q, k, v = self.project(x, cos, sin, adapter)
+        return self.finish(compiledFlexAttention(q, k, v, block_mask=blockMask, enable_gqa=True), adapter)
 
 
 class SwiGlu(nn.Module):
@@ -208,8 +217,14 @@ class Block(nn.Module):
         return self.mlp(h) + self.experts[expert](h)
 
     def forward(self, x, cos, sin, blockMask, expert):
+        return self.run(x, cos, sin, expert, lambda q, k, v: compiledFlexAttention(q, k, v, block_mask=blockMask, enable_gqa=True))
+
+    def run(self, x, cos, sin, expert, attend):
+        """The block with the attention step given as attend(q, k, v): training and evals use FlexAttention over the whole text,
+        cached decoding (hoardwyrm/decode.py) attends over the keys and values it has stored."""
         adapter = self.experts[expert] if self.cfg.adapterRank and self.experts else None
-        x = x + self.attn(self.attnNorm(x), cos, sin, blockMask, adapter)
+        q, k, v = self.attn.project(self.attnNorm(x), cos, sin, adapter)
+        x = x + self.attn.finish(attend(q, k, v), adapter)
         return x + chunked(lambda h: self.ffn(h, expert), x, self.cfg.mlpChunk)
 
 

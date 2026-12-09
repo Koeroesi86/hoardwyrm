@@ -234,6 +234,26 @@ class VocabTest(unittest.TestCase):
         self.assertEqual(trimmed["vocab"], self.kept)
         self.assertEqual(trimmed["config"]["vocabSize"], len(self.kept))
 
+    def testEncoderReadsTheTokenizerOfATrimmedCheckpoint(self):
+        import tempfile
+
+        from hoardwyrm.encoding import Encoder, tokenizerFor
+        from hoardwyrm.vocab import saveTokenizer, trimTokenizer
+
+        full = Encoder("python")
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "python.pt"
+            self.assertIsNone(tokenizerFor(checkpoint, {}))
+            with self.assertRaises(SystemExit):
+                tokenizerFor(checkpoint, {"vocab": self.kept})
+            saveTokenizer(trimTokenizer(self.spec, self.kept), checkpoint.with_suffix(".tokenizer.json"))
+            small = Encoder("python", tokenizerFor(checkpoint, {"vocab": self.kept}))
+            with self.assertRaises(SystemExit):
+                Encoder("rust", tokenizerFor(checkpoint, {"vocab": self.kept}))
+        self.assertEqual(small.encode(SAMPLE), [self.kept.index(index) for index in full.encode(SAMPLE)])
+        self.assertEqual(small.tag, self.kept.index(full.tag))
+        self.assertEqual(small.module.SPECIAL["eos"], self.kept.index(full.module.SPECIAL["eos"]))
+
     def testCountsAddUpOverShards(self):
         import tempfile
 
@@ -317,6 +337,70 @@ class RepoEvalTest(unittest.TestCase):
         self.assertLess(text.index("src/a/near.py"), text.index("src/a/main.py"))
         self.assertNotIn("other/", bytes(made["repo"][1:]).decode())
         self.assertIn("other/", bytes(made["foreign"][1:]).decode())
+
+
+class DecodeTest(unittest.TestCase):
+    """The cached decoder must give the logits of a full pass, also after the sliding-window layers' ring has wrapped."""
+
+    def model(self, **options):
+        torch.manual_seed(1)
+        model = Model(ModelConfig(**{**PRESETS["tiny"], "window": 128, "globalEvery": 2, "checkpointing": False, **options})).eval()
+        for name, weight in model.named_parameters():
+            if name.endswith(("qUp.weight", "oUp.weight")):
+                torch.nn.init.normal_(weight, std=0.05)  # adapters start as zeros: make them matter
+        return model
+
+    def cachedLogits(self, model, ids, promptLength):
+        from hoardwyrm.decode import KvCache, paddedLength, prefill, prefillMasks, step
+        from hoardwyrm.model import buildRope
+
+        device = torch.device("cpu")
+        cache = KvCache(model.cfg, len(ids), device)
+        rope = buildRope(max(len(ids), paddedLength(promptLength)), model.cfg.headDim, model.cfg.ropeBase, device)
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            logits = [prefill(model, cache, ids[:promptLength], prefillMasks(paddedLength(promptLength), model.cfg.window, device), rope)]
+            logits += [step(model, cache, ids[position], position, rope) for position in range(promptLength, len(ids) - 1)]
+        return torch.stack(logits)
+
+    def fullLogits(self, model, ids, promptLength):
+        from hoardwyrm.model import buildMasks
+
+        padded = -(-len(ids) // 128) * 128
+        buffer = torch.tensor([ids + [0] * (padded - len(ids))])
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            hidden = model.encode(buffer, buildMasks(padded, model.cfg.window, torch.device("cpu")))
+            return torch.nn.functional.linear(hidden[0, promptLength - 1 : len(ids) - 1], model.embed.weight).float()
+
+    def check(self, model):
+        torch.manual_seed(2)
+        ids = torch.randint(0, model.cfg.vocabSize, (420,)).tolist()  # window 128: the ring wraps twice
+        cached, full = self.cachedLogits(model, ids, 200), self.fullLogits(model, ids, 200)
+        self.assertEqual(cached.shape, full.shape)
+        self.assertLess((cached - full).abs().max().item(), 0.05)
+        self.assertGreater(full.std().item(), 0.0)
+
+    def testCachedLogitsMatchAFullPassOnADenseModel(self):
+        self.check(self.model())
+
+    def testCachedLogitsMatchWithAnExpertAndAdapters(self):
+        self.check(self.model(nExperts=2, residentExperts=1, expertFfn=64, adapterRank=4))
+
+    def testCacheSizesAreAWindowForSlidingLayersAndEverythingForGlobalOnes(self):
+        from hoardwyrm.decode import KvCache
+
+        cache = KvCache(self.model().cfg, 1000, torch.device("cpu"))
+        self.assertEqual(cache.sizes, [128, 1000, 128, 1000])
+        self.assertEqual(KvCache(self.model().cfg, 100, torch.device("cpu")).sizes, [100] * 4)
+
+    def testGenerateStopsAtMaxNewAtTheLengthAndWhenDone(self):
+        from hoardwyrm.decode import generate
+
+        model = self.model()
+        prompt = list(range(5, 25))
+        self.assertEqual(len(generate(model, prompt, 1024, 7, lambda new: False)), 7)
+        self.assertEqual(len(generate(model, prompt, 25, 50, lambda new: False)), 5)
+        self.assertEqual(len(generate(model, prompt, 1024, 50, lambda new: len(new) == 3)), 3)
+        self.assertEqual(generate(model, prompt, 1024, 6, lambda new: False), generate(model, prompt, 1024, 6, lambda new: False))
 
 
 if __name__ == "__main__":

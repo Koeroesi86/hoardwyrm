@@ -4,6 +4,8 @@ import importlib.util
 from collections import Counter
 from pathlib import Path
 
+from tokenizers import Tokenizer
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -15,12 +17,27 @@ def tokenizeModule():
     return module
 
 
+def tokenizerFor(checkpoint: Path, saved: dict) -> Path | None:
+    """The tokenizer written next to a trimmed checkpoint (scripts/vocab-trim.py); None for one with the full vocabulary."""
+    if "vocab" not in saved:
+        return None
+    path = checkpoint.with_suffix(".tokenizer.json")
+    if not path.exists():
+        raise SystemExit(f"{checkpoint} is trimmed, so its tokenizer {path} is needed")
+    return path
+
+
 class Encoder:
-    def __init__(self, language: str):
+    def __init__(self, language: str, tokenizerPath: Path | None = None):
+        """tokenizerPath: the tokenizer of a trimmed checkpoint (tokenizerFor); the ids it gives are the checkpoint's own."""
         self.module = tokenizeModule()
+        if tokenizerPath:
+            self.module._tokenizer = Tokenizer.from_file(str(tokenizerPath))
         self.tokenizer = self.module.loadTokenizer()
         self.module.initSpecials()
         self.tag = self.tokenizer.token_to_id(f"<|lang:{language}|>")
+        if self.tag is None:
+            raise SystemExit(f"the tokenizer has no tag for {language}: a trimmed checkpoint serves only its own languages")
 
     def encode(self, text: str) -> list[int]:
         return self.tokenizer.encode(self.module.sanitize(text, Counter()), add_special_tokens=False).ids

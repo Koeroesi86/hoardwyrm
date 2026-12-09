@@ -33,7 +33,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import torch
 
-from hoardwyrm.encoding import Encoder, splitValue
+from hoardwyrm.encoding import Encoder, splitValue, tokenizerFor
 from hoardwyrm.generate import continuationScore, loadForInference, useLanguage
 from hoardwyrm.model import Model, buildMasks
 
@@ -171,7 +171,7 @@ def evaluateLength(model: Model, encoder: Encoder, cases: list[Case], repos: lis
 
 def evaluate(model: Model, saved: dict, language: str, args: argparse.Namespace, device: torch.device) -> dict:
     useLanguage(model, saved, language)
-    encoder = Encoder(language)
+    encoder = Encoder(language, tokenizerFor(args.checkpoint, saved))
     cases = [case for case in (makeCase(encoder, TEMPLATES[language], language, index) for index in range(args.tasks)) if case]
     if not cases:
         raise SystemExit(f"no usable cases for {language}")

@@ -26,7 +26,7 @@ from tokenizers import Tokenizer
 
 from filters import BenchmarkIndex, contentHash
 from hoardwyrm.generate import continueIds, loadForInference, useLanguage
-from hoardwyrm.model import Model, buildMasks
+from hoardwyrm.model import Model
 from hoardwyrm.sandbox import passes, requireRunner
 from hoardwyrm.tasks import EXTENSIONS, cutAtStop, program, promptText, readTasks
 
@@ -44,7 +44,7 @@ def filteredSchema() -> pa.Schema:
     return module.SCHEMA
 
 
-def samples(model: Model, tokenizer: Tokenizer, task: dict, masks: dict, args: argparse.Namespace, generator: torch.Generator) -> Iterator[str]:
+def samples(model: Model, tokenizer: Tokenizer, task: dict, args: argparse.Namespace, generator: torch.Generator) -> Iterator[str]:
     """Programs for one task, generated one at a time."""
     prompt = [tokenizer.token_to_id(f"<|lang:{args.language}|>"), *tokenizer.encode(promptText(args.language, task), add_special_tokens=False).ids]
     eos = tokenizer.token_to_id("<|endoftext|>")
@@ -54,7 +54,7 @@ def samples(model: Model, tokenizer: Tokenizer, task: dict, masks: dict, args: a
         return new[-1] == eos or cutAtStop(text, task["stop"]) != text
 
     for _ in range(args.samples if len(prompt) + args.maxNew <= args.seqLen else 0):
-        new = continueIds(model, prompt, masks, args.seqLen, args.maxNew, isDone, args.temperature, generator)
+        new = continueIds(model, prompt, args.seqLen, args.maxNew, isDone, args.temperature, generator)
         yield program(task, tokenizer.decode([token for token in new if token != eos]))
 
 
@@ -102,7 +102,6 @@ def main() -> None:
     model, saved = loadForInference(args.checkpoint)
     model.to(device).eval()
     useLanguage(model, saved, args.language)
-    masks = buildMasks(args.seqLen, model.cfg.window, device)
     tokenizer = Tokenizer.from_file(str(TOKENIZER))
     index = BenchmarkIndex.load(BENCHMARKS / "items.jsonl")
     generator = torch.Generator(device).manual_seed(args.seed)
@@ -110,7 +109,7 @@ def main() -> None:
     rows = [
         row(task, number, content, args.language)
         for task in tasks
-        for number, content in enumerate(verified(samples(model, tokenizer, task, masks, args, generator), index, args))
+        for number, content in enumerate(verified(samples(model, tokenizer, task, args, generator), index, args))
     ]
     target = OUT / args.language / "synthetic.parquet"
     target.parent.mkdir(parents=True, exist_ok=True)

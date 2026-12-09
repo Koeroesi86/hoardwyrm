@@ -1,5 +1,4 @@
-"""Load a checkpoint for inference and continue a prompt. There is no KV cache: every new token re-runs the whole buffer, which is
-fine for the short prompts of the evals and too slow for anything interactive."""
+"""Load a checkpoint for inference, continue a prompt (with a key/value cache, hoardwyrm/decode.py) and score a continuation."""
 
 from collections.abc import Callable
 from dataclasses import replace
@@ -8,6 +7,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from hoardwyrm.decode import generate
 from hoardwyrm.experts import loadExpertState, loadWeights
 from hoardwyrm.model import Model, ModelConfig
 
@@ -31,25 +31,12 @@ def paddedBuffer(ids: list[int], length: int, device: torch.device) -> torch.Ten
     return F.pad(torch.tensor(ids, dtype=torch.long, device=device), (0, length - len(ids)))[None]
 
 
-@torch.no_grad()
 def continueIds(
-    model: Model, prompt: list[int], masks: dict, length: int, maxNew: int, isDone: Callable[[list[int]], bool],
+    model: Model, prompt: list[int], length: int, maxNew: int, isDone: Callable[[list[int]], bool],
     temperature: float = 0.0, generator: torch.Generator | None = None,
 ) -> list[int]:
-    """Up to maxNew new ids; greedy at temperature 0. length is the one the masks were built for."""
-    device = model.embed.weight.device
-    buffer = paddedBuffer(prompt, length, device)
-    new: list[int] = []
-    with torch.autocast(device.type, dtype=torch.bfloat16):
-        for position in range(len(prompt), min(length, len(prompt) + maxNew)):
-            hidden = model.encode(buffer, masks)
-            logits = F.linear(hidden[0, position - 1], model.embed.weight).float()
-            token = int(logits.argmax()) if not temperature else int(torch.multinomial(F.softmax(logits / temperature, -1), 1, generator=generator))
-            buffer[0, position] = token
-            new.append(token)
-            if isDone(new):
-                break
-    return new
+    """Up to maxNew new ids, at most `length` positions in all; greedy at temperature 0. Uses a key/value cache (hoardwyrm/decode.py)."""
+    return generate(model, prompt, length, maxNew, isDone, temperature, generator)
 
 
 @torch.no_grad()

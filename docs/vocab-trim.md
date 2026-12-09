@@ -52,5 +52,5 @@ smaller. Going further (rust at 3000) costs 1.2% more tokens for 12M parameters;
 ## Not tested yet
 
 - Held-out loss of a trimmed checkpoint on the GPU (`eval.py` on a trimmed file), against the untrimmed one. The logits of kept tokens are identical, so the loss can only differ through the missing softmax mass and the dropped tokens.
-- `eval-fim.py`, `eval-retrieval.py` and `eval-pass.py` do not read trimmed checkpoints yet (they encode text with the full tokenizer); only `eval.py` does.
+- `eval-fim.py`, `eval-retrieval.py`, `eval-repo.py` and `eval-pass.py` read the trimmed tokenizer next to the checkpoint (`<checkpoint>.tokenizer.json`, `tokenizerFor` in `scripts/hoardwyrm/encoding.py`). Only the encoder is tested on the CPU (`VocabTest`); none of them has run on a trimmed checkpoint on the GPU. `self-train-data.py` still uses the full tokenizer.
 - A group of languages (`--languages` takes several; the counts are summed) and a mixture checkpoint were not tried.

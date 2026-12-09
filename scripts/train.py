@@ -39,42 +39,13 @@ import torch.nn as nn
 from hoardwyrm.experts import coreState, expertState, loadExpertState, loadWeights
 from hoardwyrm.loader import TrainSampler
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
+from hoardwyrm.schedule import SCHEDULES, Stage, stageSteps
 
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_INTERRUPTED = 75
 # settings newer than some checkpoints, with the value those runs used
 ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False}
 MIXTURE = {"ffnHidden": 1408, "expertFfn": 1408}  # the decided mixture recipe (CLAUDE.md)
-
-
-@dataclass(frozen=True)
-class Stage:
-    seqLen: int
-    accumulate: int  # windows per optimizer step
-    share: float  # of the run's tokens
-    minDocShare: float = 0.0  # only start windows in documents at least this long, as a share of seqLen
-    offload: bool = False  # checkpointed activations in CPU RAM
-    checkpointing: bool = True  # recompute blocks in backward: less memory, more time
-
-
-@dataclass(frozen=True)
-class Schedule:
-    totalTokens: int
-    stages: tuple[Stage, ...]
-    lr: float = 3e-4  # peak, unless --lr is given
-    qualityShare: float = 0.0  # unless --quality-share is given
-
-
-CORE_STAGES = (Stage(4096, 8, 0.80, checkpointing=False), Stage(32768, 1, 0.17, 0.25), Stage(131072, 1, 0.03, 0.25, True))
-SCHEDULES = {
-    # the stage shares are a first estimate, not tuned
-    "core": Schedule(3_000_000_000, CORE_STAGES),
-    "core-long": Schedule(6_000_000_000, CORE_STAGES),
-    # one language, continued from a core checkpoint (--init-from); budget, rate and shares are guesses
-    "specialist": Schedule(300_000_000, (Stage(4096, 8, 0.70, checkpointing=False), Stage(32768, 1, 0.25, 0.25), Stage(131072, 1, 0.05, 0.25, True)), 1e-4, 0.3),
-    "memory": Schedule(262_144, (Stage(131072, 1, 1.0, 0.25, True),)),  # two steps at 128k, to read the peak memory
-    "smoke": Schedule(36_864, (Stage(1024, 2, 1 / 3, checkpointing=False), Stage(4096, 1, 2 / 3, 0.25))),
-}
 
 
 class StopRequest:
@@ -87,10 +58,6 @@ class StopRequest:
 
     def request(self, *_):
         self.requested = True
-
-
-def stageSteps(schedule: Schedule, totalTokens: int) -> list[int]:
-    return [max(1, round(totalTokens * stage.share / (stage.seqLen * stage.accumulate))) for stage in schedule.stages]
 
 
 def learningRate(step: int, totalSteps: int, peak: float) -> float:

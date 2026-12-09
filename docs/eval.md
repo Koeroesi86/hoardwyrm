@@ -51,9 +51,34 @@ test the context a repository has, not a full window. The table prints the mean 
 .venv/bin/python scripts/eval-repo.py --checkpoint checkpoints/<run>/step-XXXXXXXX.pt          # 100 tasks, lengths 4096 and 32768
 ```
 
-How to read it: `repo` below `none` and below `foreign` in loss means the model uses the repository, not just any code. Written and
-tested on the CPU (`tests/tools-test.py`, an untrained tiny model gives about ln 32768 = 10.4 for every condition); not run on a
-trained checkpoint yet.
+How to read it: `repo` below `none` and below `foreign` in loss means the model uses the repository, not just any code. Tested on the CPU
+(`tests/tools-test.py`; an untrained tiny model gives about ln 32768 = 10.4 for every condition), then run on the core, below.
+
+### Repository-level completion on the core run, step 9,919
+
+`.venv/bin/python scripts/eval-repo.py --checkpoint checkpoints/l-core/step-00009919.pt` (100 tasks per language, 98 for Python;
+lengths 4096 and 32768; the 4k stage, so 32768 is beyond what the model has seen). Loss of the true line in nats, all tasks
+(cross-file tasks are 91-97 of each 100 and give the same picture); exact match in brackets. Run on 2026-12-09, `results/repo-20261209-072936.json`.
+
+| language | context | 4096: prompt tokens | 4096 | 32768: prompt tokens | 32768 |
+|---|---|---:|---:|---:|---:|
+| go | none | 429 | 1.67 (6%) | 431 | 1.67 (6%) |
+| go | repo | 2,755 | 1.40 (9%) | 7,868 | 1.40 (8%) |
+| go | foreign | 2,672 | 1.69 (5%) | 6,412 | 1.70 (5%) |
+| python | none | 458 | 2.34 (0%) | 512 | 2.34 (0%) |
+| python | repo | 2,700 | 2.05 (0%) | 6,906 | 2.07 (0%) |
+| python | foreign | 2,609 | 2.38 (0%) | 6,070 | 2.37 (0%) |
+| rust | none | 572 | 2.20 (0%) | 632 | 2.20 (0%) |
+| rust | repo | 2,845 | 1.90 (0%) | 10,206 | 1.88 (0%) |
+| rust | foreign | 2,724 | 2.22 (0%) | 8,939 | 2.24 (0%) |
+| typescript | none | 318 | 2.15 (1%) | 539 | 2.16 (1%) |
+| typescript | repo | 2,559 | 1.72 (2%) | 6,230 | 1.75 (2%) |
+| typescript | foreign | 2,478 | 2.20 (0%) | 5,158 | 2.21 (0%) |
+
+- The repository helps: the loss of the line falls by 0.27 (go), 0.29 (python), 0.30 (rust) and 0.43 (typescript) nats against no context. Foreign files do not help (they are 0.02-0.05 worse than none), so the gain comes from the repository's own files, not from having code in front.
+- Exact match is low (go 6% to 9%, typescript 1% to 2%, python and rust 0% in every condition), as with fill-in-the-middle: the loss moves, the exact rate does not yet.
+- More repository text at 32768 (6-10k tokens instead of 2.5-3k) gives no further gain: the loss is the same or up to 0.03 worse. Expected for a model that has only seen 4k windows; repeat after the 32k stage.
+- The gap between all and cross-file tasks is small because nearly every task qualifies (see above), so this table does not show whether the model uses the specific identifier a line needs. Only the repository-versus-foreign gap is evidence of use.
 
 ## pass@1: `scripts/eval-pass.py`
 

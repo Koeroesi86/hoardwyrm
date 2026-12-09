@@ -53,3 +53,22 @@ test programs.
 On the GPU, `eval-pass.py run --checkpoint checkpoints/s-smoke/step-00001491.pt --languages python typescript rust
 --limit 5` (node 26 passed with `--toolchain`) then ran end to end: 0 of 5 solved in each language. The TypeScript and Rust
 toolchains work in the sandbox; their task test programs have no reference solutions to check them with. Go is not installed.
+
+## Fill-in-the-middle on the core run, step 9,919 (2026-12-09)
+
+```
+.venv/bin/python scripts/eval-fim.py --checkpoint checkpoints/l-core/step-00009919.pt
+```
+
+`l-core` (large mixture, 325M training tokens), 200 lines per language from eval repositories, laptop GPU.
+
+| Language | Tasks | Exact match | Line loss |
+|---|---|---|---|
+| go | 200 | 4.0% | 1.616 |
+| python | 199 | 1.0% | 2.134 |
+| rust | 199 | 2.5% | 1.851 |
+| typescript | 200 | 2.5% | 1.831 |
+
+Exact match is 2 to 8 lines per language, too few to rank languages. The loss is the steadier number. The CPU trial on
+`s-smoke` (10 tasks per language) had exact 0% and line loss 3.4 to 5.3, so the model fills in lines better than the small one
+did; the two runs differ in task count, so this is a rough comparison. Results: `results/fim-20261209-062424.json`.

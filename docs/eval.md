@@ -97,10 +97,24 @@ program per language, so a missing toolchain stops it instead of counting as fai
 Generation uses a KV cache (`scripts/hoardwyrm/decode.py`, used through `generate.py`). Global layers keep K/V for every
 position, sliding layers keep a ring of `window` positions. The prompt is prefilled with FlexAttention (padded to a multiple of
 1024); each new token is one SDPA step. On CPU with tiny models the cached logits match a full pass (`DecodeTest` in
-`tests/tools-test.py`, max difference below 0.05, ring wrap and adapters included). Not measured yet on the GPU: speed, peak memory
-and equality with the slow decoder on a trained checkpoint. Run
-`.venv/bin/python scripts/decode-bench.py --checkpoint checkpoints/<run>/step-XXXXXXXX.pt --compare` and record the table here.
+`tests/tools-test.py`, max difference below 0.05, ring wrap and adapters included). Measure it with
+`.venv/bin/python scripts/decode-bench.py --checkpoint checkpoints/<run>/step-XXXXXXXX.pt --compare`.
 The cache for `large` at 131072 is about 0.4 GiB (arithmetic, not measured).
+
+### Decoder on the core run, step 9,919 (2026-12-09)
+
+`l-core` was training in the background on the same GPU (clock cap 1400), so speeds are likely lower than an idle card
+(not separately measured). 64 new tokens per row; the model alone takes 0.63 GiB. Results: `results/decode-20261209-074601.json`.
+
+| prompt tokens | prompt pass | decode tokens/s | peak GiB |
+|---:|---:|---:|---:|
+| 1,024 | 0.02 s | 216.8 | 0.97 |
+| 32,768 | 0.74 s | 207.3 | 1.72 |
+| 131,072 | 5.65 s | 141.2 | 4.17 |
+
+Cached greedy decoding against the slow recompute decoder: 48 of 48 tokens equal. The resume check
+(`tests/resume-check.py`) passes after the `Block.run` refactor (dense and mixture, stopped at 3 and 7, difference 0).
+The 128k peak is dominated by the prompt pass, not the cache; it was not split further.
 
 ## Trial run on CPU (2026-12-08)
 

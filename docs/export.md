@@ -31,6 +31,8 @@ Context files come first, in the order given (dependencies first); when the prom
 cut, and a file cut in half loses its start. The file being written follows, and the prefix and suffix are never cut (too small a
 budget is an error). `--suffix-file` gives fill-in-the-middle: `<|fim_prefix|>`, prefix, `<|fim_suffix|>`, suffix, `<|fim_middle|>`.
 
+`--stats` prints the prompt's token count, the time of prefill plus decoding and (on a GPU) the peak allocated memory to stderr; checked on CPU (14 tokens, 8 new, 3.2 s), not yet on the GPU.
+
 ## Checks
 
 - `tests/tools-test.py` (`BundleTest`, 6 tests; all pass): write and read of bf16, fp32, int64 and empty tensors; truncated, garbage and
@@ -52,7 +54,7 @@ budget is an error). `--suffix-file` gives fill-in-the-middle: `<|fim_prefix|>`,
 
 ## Not done yet
 
-- GPU measurements of `complete.py`: memory, speed and the prompt's token count were not recorded (the decoder numbers are in
+- GPU measurements of `complete.py`: memory, speed and the prompt's token count were not recorded for the run below (`--stats` now prints them) (the decoder numbers are in
   `docs/eval.md`; the bundle's model is the same code but was not measured through this path).
 - A trimmed checkpoint exported and run (only unit-tested), and a dense per-language (Hoardwyrm-S) checkpoint (none exists yet).
 - No llama.cpp or other runtime: the hybrid sliding-window/global attention is not supported out of the box, and the README's open

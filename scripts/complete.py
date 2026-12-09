@@ -11,6 +11,7 @@ order given (put dependencies first); when the prompt does not fit --context-tok
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 import torch
@@ -23,6 +24,12 @@ from hoardwyrm.encoding import Encoder
 
 def readText(name: str) -> str:
     return sys.stdin.read() if name == "-" else Path(name).read_text()
+
+
+def printStats(promptTokens: int, newTokens: int, seconds: float, device: torch.device) -> None:
+    """Measured on this run: the prompt and new token counts, the time of prefill plus decoding, the peak of the GPU allocator."""
+    peak = f", peak allocated {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB" if device.type == "cuda" else ""
+    print(f"\nprompt {promptTokens:,} tokens, {newTokens} new, {seconds:.2f} s{peak}", file=sys.stderr)
 
 
 def main() -> None:
@@ -38,6 +45,7 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--stop-at-line", action="store_true", dest="stopAtLine", help="stop after the first line")
+    parser.add_argument("--stats", action="store_true", help="print prompt length, time and peak GPU memory to stderr")
     args = parser.parse_args()
     bundle = loadBundle(args.bundle, verify=True)
     language = args.language or bundle.languages[0]
@@ -56,7 +64,11 @@ def main() -> None:
         return new[-1] == eos or (stopAtLine and "\n" in encoder.tokenizer.decode(new))
 
     generator = torch.Generator(device).manual_seed(args.seed)
+    torch.cuda.reset_peak_memory_stats() if device.type == "cuda" else None
+    started = time.perf_counter()
     new = generate(bundle.model, prompt, args.contextTokens, args.maxNew, isDone, args.temperature, generator)
+    if args.stats:
+        printStats(len(prompt), len(new), time.perf_counter() - started, device)
     text = encoder.tokenizer.decode([token for token in new if token != eos])
     print(text.split("\n")[0] if stopAtLine else text, end="")
 

@@ -31,7 +31,7 @@ Context files come first, in the order given (dependencies first); when the prom
 cut, and a file cut in half loses its start. The file being written follows, and the prefix and suffix are never cut (too small a
 budget is an error). `--suffix-file` gives fill-in-the-middle: `<|fim_prefix|>`, prefix, `<|fim_suffix|>`, suffix, `<|fim_middle|>`.
 
-`--stats` prints the prompt's token count, the time of prefill plus decoding and (on a GPU) the peak allocated memory to stderr; checked on CPU (14 tokens, 8 new, 3.2 s), not yet on the GPU.
+`--stats` prints the prompt's token count, the time of prefill plus decoding and (on a GPU) the peak allocated memory to stderr.
 
 ## Checks
 
@@ -52,10 +52,14 @@ budget is an error). `--suffix-file` gives fill-in-the-middle: `<|fim_prefix|>`,
   this; it is not evidence about the bundle (the `--check` result is). The prefix was one blob without file headers, so it is not a good
   quality test, and the prompt's length was not printed.
 
+- GPU numbers (2026-12-09, user-run, `--context-tokens 131072 --max-new 64 --stats`, the same repository-scripts prefix as above, repeated
+  to be longer): prompt 89,076 tokens, 64 new tokens, 5.22 s for prefill plus decoding, peak allocated 3.28 GiB (allocator peak, not
+  reserved; whether training was running at the same time was not recorded). For scale, `decode-bench.py` measured a 4.17 GiB peak at a
+  131,072-token prompt (`docs/eval.md`); the prompts differ in size, so the two numbers are not a like-for-like comparison.
+
 ## Not done yet
 
-- GPU measurements of `complete.py`: memory, speed and the prompt's token count were not recorded for the run below (`--stats` now prints them) (the decoder numbers are in
-  `docs/eval.md`; the bundle's model is the same code but was not measured through this path).
+- More GPU measurements of `complete.py`: one run so far, at 89k tokens. A 128k prompt and a run with training stopped are missing.
 - A trimmed checkpoint exported and run (only unit-tested), and a dense per-language (Hoardwyrm-S) checkpoint (none exists yet).
 - No llama.cpp or other runtime: the hybrid sliding-window/global attention is not supported out of the box, and the README's open
   question (keep a standard-architecture variant?) is still open. Quantization (int8) is not implemented or measured.

@@ -174,6 +174,28 @@ time (estimate). A `SubprocPool unclean exit` warning from torch appeared at the
 Large mixture, 4 steps at 128k with activation offload, a different expert each step. A run stopped after step 2 and resumed
 ends with weights identical to an uninterrupted run (largest difference 0.0), and every step's loss and gradient norm match.
 
+## Core run, step 9,919 (2026-12-09)
+
+```
+.venv/bin/python scripts/train.py --name l-core --preset large --mixture --docs-share 0.01 --resume   # through the idle runner, clock cap 1400 MHz
+.venv/bin/python scripts/eval.py --checkpoint checkpoints/l-core/step-00009919.pt
+```
+
+325M of 3B tokens, all in the 4k stage. Logged speed was steady at about 11,400 tokens/s (minimum 10,900 over 495 log
+entries), peak reserved 4.77 GiB. Training loss fell from 6.4 (steps 1-500) to about 1.4 (last 500 steps).
+
+Held-out eval, 64 windows of 4096 tokens per language, against the mean training loss of the last 100 log entries:
+
+| Language | Held-out loss | Perplexity | Training loss |
+|---|---|---|---|
+| go | 1.352 | 3.86 | 1.263 |
+| python | 1.717 | 5.57 | 1.703 |
+| rust | 1.307 | 3.70 | 1.319 |
+| typescript | 1.516 | 4.55 | 1.489 |
+
+Held-out and training loss agree within 0.09, so there is no sign of memorising the training text. The `s-smoke` baseline
+(53M params, 50M tokens) was 3.7 to 4.4 on the same split.
+
 ## Memory check (2026-12-07, RTX 4070 Laptop)
 
 ```

@@ -4,3 +4,4 @@ results/
 data/
 checkpoints/
 .env
+exports/

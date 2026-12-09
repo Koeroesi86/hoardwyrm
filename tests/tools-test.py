@@ -14,6 +14,7 @@ from tokenizers.pre_tokenizers import ByteLevel
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+from hoardwyrm.encoding import Encoder
 from hoardwyrm.experts import isOptional, loadWeights
 from hoardwyrm.model import PRESETS, Model, ModelConfig
 from hoardwyrm.sandbox import sandboxCommand
@@ -543,6 +544,151 @@ class QualityTest(unittest.TestCase):
         self.assertAlmostEqual(result["meanStarredWithTests"], 0.9, places=2)
         self.assertAlmostEqual(result["meanOthers"], 0.2, places=2)
         self.assertEqual(result["documents"], 2)
+
+
+class BundleTest(unittest.TestCase):
+    """The export bundle (hoardwyrm/bundle.py) and the completion prompts (hoardwyrm/completion.py)."""
+
+    def model(self, **options):
+        torch.manual_seed(3)
+        return Model(ModelConfig(**{**PRESETS["tiny"], "checkpointing": False, **options})).eval()
+
+    def checkpoint(self, mixture: bool = False) -> dict:
+        from hoardwyrm.experts import coreState, expertState
+
+        model = self.model(**({"nExperts": 2, "residentExperts": 1, "expertFfn": 64} if mixture else {}))
+        saved = {"config": asdict(model.cfg), "step": 5, "model": coreState(model) if mixture else model.state_dict()}
+        if not mixture:
+            return saved
+        first = expertState(model)
+        return {**saved, "experts": {0: first, 1: {name: value + 0.5 for name, value in first.items()}}, "expertByLanguage": {"python": 0, "go": 1, "rust": 1}}
+
+    def tokenizerJson(self) -> str:
+        return (SCRIPTS.parent / "tokenizer" / "tokenizer.json").read_text()
+
+    def logits(self, model, ids):
+        from hoardwyrm.model import buildMasks
+
+        buffer = torch.tensor([ids + [0] * (128 - len(ids))])
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            hidden = model.encode(buffer, buildMasks(128, model.cfg.window, torch.device("cpu")))
+            return F.linear(hidden[0, : len(ids)], model.embed.weight).float()
+
+    def export(self, saved, directory, languages, dtype=torch.float32):
+        from hoardwyrm.bundle import exportBundle
+
+        path = Path(directory) / "x.safetensors"
+        exportBundle(saved, languages, self.tokenizerJson(), "test/step-5.pt", path, dtype)
+        return path
+
+    def testTensorsAndMetadataSurviveAWriteAndRead(self):
+        import tempfile
+
+        from hoardwyrm.bundle import readBundle, writeBundle
+
+        tensors = {"a.b": torch.randn(3, 4).bfloat16(), "c": torch.arange(5), "d": torch.randn(2, 2), "empty": torch.empty(0, 3)}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "t.safetensors"
+            writeBundle(path, tensors, {"note": "hi"})
+            read, meta = readBundle(path, verify=True)
+            self.assertEqual(path.stat().st_size % 8, 0)
+        self.assertEqual(meta["note"], "hi")
+        self.assertEqual(sorted(read), sorted(tensors))
+        self.assertTrue(all(read[name].dtype == tensors[name].dtype and torch.equal(read[name], tensors[name]) for name in tensors))
+
+    def testDamagedFilesAreRefused(self):
+        import tempfile
+
+        from hoardwyrm.bundle import readBundle, writeBundle
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "t.safetensors"
+            writeBundle(path, {"w": torch.arange(100.0)}, {})
+            raw = path.read_bytes()
+            for name, damaged in {
+                "short": raw[:-10],
+                "garbage header size": (10**12).to_bytes(8, "little") + raw[8:],
+                "not ours": (2).to_bytes(8, "little") + b"{}",
+            }.items():
+                path.write_bytes(damaged)
+                with self.assertRaises(ValueError, msg=name):
+                    readBundle(path)
+            path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+            readBundle(path)  # a flipped bit is not a structural error...
+            with self.assertRaises(ValueError):
+                readBundle(path, verify=True)  # ...but the checksum catches it
+
+    def testADenseExportReproducesTheModel(self):
+        import tempfile
+
+        from hoardwyrm.bundle import loadBundle
+
+        saved = self.checkpoint()
+        model = self.model()
+        model.load_state_dict(saved["model"])
+        ids = list(range(10, 90))
+        with tempfile.TemporaryDirectory() as directory:
+            exact = loadBundle(self.export(saved, directory, ["python"]), verify=True)
+            half = loadBundle(self.export(saved, directory, ["python"], torch.bfloat16), verify=True)
+        want = self.logits(model, ids)
+        self.assertEqual(exact.languages, ["python"])
+        self.assertEqual(exact.specials["tags"]["python"], Encoder("python").tag)
+        self.assertEqual((self.logits(exact.model.eval(), ids) - want).abs().max().item(), 0.0)
+        self.assertLess((self.logits(half.model.eval(), ids) - want).abs().max().item(), 0.05)
+
+    def testAMixtureBundleHoldsOneExpertAndItsLanguages(self):
+        import tempfile
+
+        from hoardwyrm.bundle import loadBundle, readBundle
+
+        saved = self.checkpoint(mixture=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.export(saved, directory, ["rust"])
+            bundle = loadBundle(path)
+            tensors, _ = readBundle(path)
+            with self.assertRaises(ValueError):
+                self.export(saved, directory, ["python", "go"])
+            with self.assertRaises(ValueError):
+                self.export(saved, directory, [])
+            with self.assertRaises(ValueError):
+                self.export(saved, directory, ["java"])
+        self.assertEqual(bundle.languages, ["go", "rust"])
+        expertNames = [name for name in tensors if ".experts." in name]
+        self.assertTrue(expertNames)
+        self.assertTrue(all(torch.equal(tensors[name], saved["experts"][1][name]) for name in expertNames))
+        self.assertFalse(any(name.startswith("mtp.") for name in tensors))
+
+    def testATrimmedCheckpointKeepsItsVocabulary(self):
+        import json
+        import tempfile
+
+        from hoardwyrm.bundle import readBundle
+
+        saved = {**self.checkpoint(), "vocab": list(range(32768)), "fullVocabSize": 32768}
+        with tempfile.TemporaryDirectory() as directory:
+            _, meta = readBundle(self.export(saved, directory, ["go"]))
+        self.assertEqual(json.loads(meta["vocab"]), list(range(32768)))
+        self.assertEqual(meta["fullVocabSize"], "32768")
+        self.assertEqual(meta["step"], "5")
+
+    def testPromptsFollowTheTrainingFormat(self):
+        from hoardwyrm.completion import Source, buildPrompt, fitContext
+
+        encoder = Encoder("python")
+        special = encoder.module.SPECIAL
+        plain = buildPrompt(encoder, [], "a.py", "x = 1\n", None, 100)
+        self.assertEqual(plain, [encoder.tag, *encoder.header("a.py"), *encoder.encode("x = 1\n")])
+        fim = buildPrompt(encoder, [], "a.py", "x = ", "\nprint(x)\n", 100)
+        self.assertEqual(fim[-1], special["fimMiddle"])
+        self.assertEqual(fim.index(special["fimPrefix"]), 1 + len(encoder.header("a.py")))
+        withContext = buildPrompt(encoder, [Source("b.py", "y = 2\n")], "a.py", "x = ", None, 100)
+        self.assertEqual(withContext[: 1 + len(encoder.header("b.py"))], [encoder.tag, *encoder.header("b.py")])
+        self.assertEqual(fitContext([[1, 2, 3], [4, 5]], 4), [2, 3, 4, 5])
+        self.assertEqual(fitContext([[1, 2, 3], [4, 5]], 0), [])
+        tight = len(plain)
+        self.assertEqual(buildPrompt(encoder, [Source("b.py", "y = 2\n" * 50)], "a.py", "x = 1\n", None, tight), plain)
+        with self.assertRaises(ValueError):
+            buildPrompt(encoder, [], "a.py", "x = 1\n", None, tight - 1)
 
 
 if __name__ == "__main__":

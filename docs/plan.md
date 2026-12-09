@@ -17,7 +17,7 @@ Legend: **[you]** needs your action, **[me]** I can do it, **Done when** is the 
 | 4 Core pretraining | running: `l-core` (`large` mixture, 3B tokens, 4k stage, step 9,919 of 89,493 evaluated); trained on code plus `--docs-share 0.01`, without `--quality-share` or annealing |
 | 5 Eval harness | perplexity, FIM, retrieval and repo-level evals have run on the core; pass@1 written; KV-cache decoder measured (`docs/eval.md`) |
 | 6 Specialization | vocabulary trimming and the specialist schedule written, not run on real specialists |
-| 7 Export | not started |
+| 7 Export | bundle format, exporter and a completion CLI written and checked on CPU (`docs/export.md`); not measured on the GPU; no llama.cpp path, no quantization |
 
 ## Step 2: Data pipeline (source: `bigcode/the-stack-dedup`)
 

@@ -28,11 +28,14 @@ def tokenizerFor(checkpoint: Path, saved: dict) -> Path | None:
 
 
 class Encoder:
-    def __init__(self, language: str, tokenizerPath: Path | None = None):
-        """tokenizerPath: the tokenizer of a trimmed checkpoint (tokenizerFor); the ids it gives are the checkpoint's own."""
+    def __init__(self, language: str, tokenizerPath: Path | None = None, tokenizerJson: str | None = None):
+        """tokenizerPath: the tokenizer of a trimmed checkpoint (tokenizerFor); tokenizerJson: the one inside a bundle.
+        The ids they give are the checkpoint's own."""
         self.module = tokenizeModule()
         if tokenizerPath:
             self.module._tokenizer = Tokenizer.from_file(str(tokenizerPath))
+        if tokenizerJson:
+            self.module._tokenizer = Tokenizer.from_str(tokenizerJson)
         self.tokenizer = self.module.loadTokenizer()
         self.module.initSpecials()
         self.tag = self.tokenizer.token_to_id(f"<|lang:{language}|>")

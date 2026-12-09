@@ -28,3 +28,9 @@ class Encoder:
     def header(self, path: str) -> list[int]:
         """The marker that starts a file; the training text encodes it separately from the file's content."""
         return self.encode(f"\n### file: {path}\n")
+
+
+def splitValue(encoder: Encoder, before: str, after: str) -> tuple[list[int], list[int]] | None:
+    """The tokens of `before` and of `after`, tokenized together as they would be in a file; None if the boundary merges a token."""
+    first, whole = encoder.encode(before), encoder.encode(before + after)
+    return (first, whole[len(first) :]) if whole[: len(first)] == first and len(whole) > len(first) else None

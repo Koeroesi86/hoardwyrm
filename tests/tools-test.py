@@ -248,5 +248,76 @@ class VocabTest(unittest.TestCase):
             self.assertEqual(countTokens(Path(directory), 8, ("eval",)).tolist(), [0, 0, 0, 0, 0, 0, 0, 1])
 
 
+class RepoEvalTest(unittest.TestCase):
+    def setUp(self):
+        self.script = loadScript("eval-repo")
+        self.encoder = FakeEncoder()
+
+    def count(self, *contents):
+        from collections import Counter
+
+        return Counter(name for content in contents for name in self.script.identifiers(content))
+
+    def testCrossIdentifiersAreNewToTheFileAndDefinedInFewOtherFiles(self):
+        counts = self.count("fetchWidget(widgetStore)", "def widgetStore(): pass", "def fetchWidget(): pass", "return value", "return value", "return value", "return value", "return value")
+        found = self.script.crossIdentifiers("x = fetchWidget(widgetStore, returned)", {"returned"}, counts)
+        self.assertEqual(found, {"fetchWidget", "widgetStore"})
+        self.assertEqual(self.script.crossIdentifiers("fetchWidget(1)", {"fetchWidget"}, counts), set())
+
+    def testCommonWordsAreNotCrossFile(self):
+        counts = self.count(*["internal helper"] * 6)
+        self.assertEqual(self.script.crossIdentifiers("internal = 1", set(), counts), set())
+
+    def testChooseLinePrefersACrossFileLineAndSkipsComments(self):
+        import random
+
+        body = "".join(f"value{n} = {n}\n" for n in range(12))
+        content = body + "# helperRoutine(a)\n" + "result = useWidgetHelper(value1)\n" + "other = 5 + value2\n"
+        counts = self.count(content, "def useWidgetHelper(): pass", "def helperRoutine(): pass")
+        number, cross = self.script.chooseLine(content, counts, random.Random(0))
+        self.assertTrue(cross)
+        self.assertEqual(content.splitlines()[number], "result = useWidgetHelper(value1)")
+
+    def testChooseLineFallsBackToAnyCodeLineAndGivesNothingForShortFiles(self):
+        import random
+
+        content = "".join(f"value{n} = {n}\n" for n in range(14))
+        self.assertEqual(self.script.chooseLine(content, self.count(content), random.Random(0))[1], False)
+        self.assertIsNone(self.script.chooseLine("x = 1\n" * 5, self.count("x"), random.Random(0)))
+
+    def testCommonDepthCountsSharedLeadingDirectories(self):
+        self.assertEqual(self.script.commonDepth("src/a/b.py", "src/a/c.py"), 2)
+        self.assertEqual(self.script.commonDepth("src/x/b.py", "src/a/c.py"), 1)
+        self.assertEqual(self.script.commonDepth("b.py", "src/a/c.py"), 0)
+
+    def testSelectionKeepsTheOrderSkipsLongFilesAndFitsTheBudget(self):
+        cache = self.script.FileCache(self.encoder)
+        files = [("a.py", "a" * 10), ("big.py", "b" * 500), ("c.py", "c" * 10), ("d.py", "d" * 10)]
+        chosen = self.script.selectFiles(cache, files, 80, 100)
+        self.assertEqual(len(chosen), 3)
+        self.assertEqual(chosen[0], self.encoder.header("a.py") + [97] * 10)
+        self.assertLessEqual(sum(map(len, chosen)), 80)
+
+    def testPromptsShareTheFilePartAndTheForeignContextMatchesTheRepoOne(self):
+        task = self.script.Task(
+            "src/a/main.py", "x = 1\n" * 3, "y = 2\n", False,
+            (("src/a/near.py", "n" * 40), ("src/b/far.py", "f" * 40), ("top.py", "t" * 40)),
+            (("other/one.py", "o" * 40), ("other/two.py", "p" * 40), ("other/three.py", "q" * 40)),
+        )
+        split = (self.encoder.encode(task.prefix), self.encoder.encode(task.line))
+        made = self.script.prompts(self.encoder, self.script.FileCache(self.encoder), task, split, 4096)
+        own = made["none"]
+        self.assertEqual(made["repo"][-len(own) + 1 :], own[1:])
+        self.assertEqual(made["foreign"][-len(own) + 1 :], own[1:])
+        self.assertLessEqual(len(made["foreign"]), len(made["repo"]))
+        self.assertGreater(len(made["foreign"]), len(own) + 40)
+        near, far = (self.encoder.header(name) for name in ("src/a/near.py", "src/b/far.py"))
+        text = bytes(made["repo"][1:]).decode()
+        self.assertLess(text.index("src/b/far.py"), text.index("src/a/near.py"))
+        self.assertLess(text.index("src/a/near.py"), text.index("src/a/main.py"))
+        self.assertNotIn("other/", bytes(made["repo"][1:]).decode())
+        self.assertIn("other/", bytes(made["foreign"][1:]).decode())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,7 +33,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import torch
 
-from hoardwyrm.encoding import Encoder
+from hoardwyrm.encoding import Encoder, splitValue
 from hoardwyrm.generate import continuationScore, loadForInference, useLanguage
 from hoardwyrm.model import Model, buildMasks
 
@@ -86,12 +86,6 @@ class Case:
 def render(text: str, name: str, value: str = "") -> str:
     """Fill {name} and {value} without touching the other braces of code."""
     return text.replace("{name}", name).replace("{value}", value)
-
-
-def splitValue(encoder: Encoder, query: str, value: str) -> tuple[list[int], list[int]] | None:
-    """The query's tokens and the value's, tokenized together as they would be in a file; None if the boundary merges a token."""
-    before, whole = encoder.encode(query), encoder.encode(query + value)
-    return (before, whole[len(before) :]) if whole[: len(before)] == before and len(whole) > len(before) else None
 
 
 def makeCase(encoder: Encoder, template: Template, language: str, index: int) -> Case | None:

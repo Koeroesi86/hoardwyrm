@@ -33,6 +33,28 @@ runs are comparable. Defaults: 10 cases, lengths 4096, 32768 and 131072, depths 
 Contexts longer than the model has been trained on are expected to fail, so use 4096 only until the 32k and 128k stages have run
 (`--lengths 4096`). Runtime and the memory of a 128k forward pass without training state are not measured yet.
 
+## Repository-level completion: `scripts/eval-repo.py`
+
+One line of a file of an eval repository (one task per repository, `data/packed`) is written back from the file's beginning, with
+three kinds of context in front of it: `none` (nothing), `repo` (the other files of the repository that fit, the ones nearest in the
+directory tree last, next to the file) and `foreign` (the same number of tokens of files of other eval repositories, the control:
+any code in front helps a little). The line to write starts with the line break that ends the previous line and ends with its own,
+because an indented line's first token usually merges with the line break and cannot be split off (on a CPU trial 8 of 12 Go
+tasks were lost that way when the line started after the break). One forward pass gives the loss and the exact match of the
+greedy line. "Cross-file" tasks use an identifier that is not in the file before the line and is in one to three other files of the
+repository (a rough CrossCodeEval-style criterion); the task builder takes such a line when the file has one. Most tasks qualify
+(11 of 12 for Python and 12 of 12 for Go in the CPU trial), so the split between all and cross-file tasks is weak. Repositories in
+the eval pool are small: at a context length of 32768 the repo context averaged 5.7k (Go) to 7.1k (Python) tokens, so longer lengths
+test the context a repository has, not a full window. The table prints the mean prompt tokens.
+
+```
+.venv/bin/python scripts/eval-repo.py --checkpoint checkpoints/<run>/step-XXXXXXXX.pt          # 100 tasks, lengths 4096 and 32768
+```
+
+How to read it: `repo` below `none` and below `foreign` in loss means the model uses the repository, not just any code. Written and
+tested on the CPU (`tests/tools-test.py`, an untrained tiny model gives about ln 32768 = 10.4 for every condition); not run on a
+trained checkpoint yet.
+
 ## pass@1: `scripts/eval-pass.py`
 
 `fetch` downloads HumanEval and the TypeScript, Go and Rust translations of MultiPL-E into `data/benchmarks/tasks/`; `run`

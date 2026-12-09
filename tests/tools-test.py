@@ -7,6 +7,9 @@ import unittest
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
+from dataclasses import asdict, replace
+from tokenizers.pre_tokenizers import ByteLevel
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -166,6 +169,83 @@ class RetrievalTest(unittest.TestCase):
         worst = int(logits.argmin())
         self.assertFalse(continuationScore(model, prompt, [worst], masks, 128)[1])
         self.assertGreater(continuationScore(model, prompt, [worst], masks, 128)[0], loss)
+
+
+SAMPLE = "def add(first, second):\n    return first + second\n\n\nclass Counter:\n    total = 0\n"
+
+
+class VocabTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import json
+
+        from tokenizers import Tokenizer
+
+        from hoardwyrm.vocab import chooseIds, protectedTokens, trimTokenizer
+
+        path = SCRIPTS.parent / "tokenizer" / "tokenizer.json"
+        cls.spec = json.loads(path.read_text())
+        cls.full = Tokenizer.from_file(str(path))
+        counts = torch.zeros(len(cls.spec["model"]["vocab"]), dtype=torch.long).numpy()
+        for index in cls.full.encode(SAMPLE, add_special_tokens=False).ids:
+            counts[index] += 1
+        cls.kept = chooseIds(counts, cls.spec, protectedTokens(["python"]), 1)
+        cls.small = Tokenizer.from_str(json.dumps(trimTokenizer(cls.spec, cls.kept)))
+
+    def testTrimmedTokenizerGivesTheOldIdsRenumbered(self):
+        old = self.full.encode(SAMPLE, add_special_tokens=False).ids
+        self.assertEqual(self.small.encode(SAMPLE, add_special_tokens=False).ids, [self.kept.index(index) for index in old])
+
+    def testTextWithDroppedTokensStillRoundTrips(self):
+        text = "fn main() { println!(\"héllo\"); }\n"
+        ids = self.small.encode(text, add_special_tokens=False).ids
+        self.assertEqual(self.small.decode(ids), text)
+        self.assertLess(max(ids), len(self.kept))
+
+    def testKeptSetHasControlTokensTagBytesAndMergeParts(self):
+        names = {index: token for token, index in self.spec["model"]["vocab"].items()}
+        kept = {names[index] for index in self.kept}
+        self.assertTrue({"<|endoftext|>", "<|pad|>", "<|fim_middle|>", "<|lang:python|>"} <= kept)
+        self.assertNotIn("<|lang:rust|>", kept)
+        self.assertTrue(set(ByteLevel.alphabet()) <= kept)
+        merges = {first + second: (first, second) for first, second in self.spec["model"]["merges"]}
+        self.assertTrue(all(set(merges[token]) <= kept for token in kept if token in merges))
+        self.assertLess(len(self.kept), 600)
+
+    def testTrimmedModelGivesTheSameLogitsForTheKeptTokens(self):
+        from hoardwyrm.vocab import lookupTable, trimCheckpoint
+        from hoardwyrm.model import buildMasks
+
+        config = ModelConfig(**PRESETS["tiny"], vocabSize=len(self.spec["model"]["vocab"]), checkpointing=False)
+        torch.manual_seed(0)
+        model = Model(config).eval()
+        saved = {"config": asdict(config), "model": model.state_dict()}
+        trimmed = trimCheckpoint(saved, self.kept)
+        small = Model(replace(config, vocabSize=len(self.kept))).eval()
+        small.load_state_dict(trimmed["model"])
+        sample = self.full.encode(SAMPLE, add_special_tokens=False).ids
+        ids = torch.tensor([sample + [sample[0]] * (128 - len(sample))])
+        newIds = torch.from_numpy(lookupTable(self.kept, config.vocabSize, 0))[ids]
+        masks = buildMasks(128, config.window, torch.device("cpu"))
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            before = F.linear(model.encode(ids, masks), model.embed.weight).float()
+            after = F.linear(small.encode(newIds, masks), small.embed.weight).float()
+        self.assertTrue(torch.equal(before[..., self.kept], after))
+        self.assertEqual(trimmed["vocab"], self.kept)
+        self.assertEqual(trimmed["config"]["vocabSize"], len(self.kept))
+
+    def testCountsAddUpOverShards(self):
+        import tempfile
+
+        import numpy as np
+
+        from hoardwyrm.vocab import countTokens
+
+        with tempfile.TemporaryDirectory() as directory:
+            for name, tokens in (("train-a.bin", [1, 2, 2]), ("train-b.bin", [2, 5]), ("eval-a.bin", [7])):
+                np.array(tokens, dtype=np.uint16).tofile(Path(directory) / name)
+            self.assertEqual(countTokens(Path(directory), 8).tolist(), [0, 1, 3, 0, 0, 1, 0, 0])
+            self.assertEqual(countTokens(Path(directory), 8, ("eval",)).tolist(), [0, 0, 0, 0, 0, 0, 0, 1])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
   python scripts/eval.py --checkpoint checkpoints/step-1000.pt
   python scripts/eval.py --untrained --preset small --windows 4     # smoke test: loss should be near ln(vocabSize), about 10.4
 
+A checkpoint trimmed by scripts/vocab-trim.py works too ("vocab" lists the kept ids; the shard ids are mapped to it).
 Reads the checkpoints of scripts/train.py: "config" (asdict of ModelConfig), "model" (state dict) and, for a mixture,
 "experts" ({index: expert state dict}) with "expertByLanguage" ({language: index}). The windows are the same on every run, so numbers are comparable
 as long as the shards, --seq-len and --windows are unchanged.
@@ -26,6 +27,7 @@ from hoardwyrm.experts import loadExpertState
 from hoardwyrm.generate import loadForInference
 from hoardwyrm.loader import LanguageStream, evalWindows
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
+from hoardwyrm.vocab import remapWindows
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -53,8 +55,12 @@ def evaluate(model: Model, saved: dict, language: str, masks: dict, args: argpar
     stream = LanguageStream(args.data / language, "eval", args.seqLen, pool=args.pool)
     if saved.get("experts"):
         loadExpertState(model, saved["experts"][saved["expertByLanguage"][language]])
-    loss = meanLoss(model, evalWindows(stream, args.windows), masks, device)
-    return {"loss": loss, "perplexity": math.exp(loss), "tokens": args.windows * args.seqLen}
+    windows = evalWindows(stream, args.windows)
+    dropped = 0.0
+    if "vocab" in saved:  # a trimmed checkpoint: the shards hold the ids of the full vocabulary
+        windows, dropped = remapWindows(windows, saved)
+    loss = meanLoss(model, windows, masks, device)
+    return {"loss": loss, "perplexity": math.exp(loss), "tokens": args.windows * args.seqLen, "droppedShare": dropped}
 
 
 def parseArgs() -> argparse.Namespace:
@@ -85,7 +91,8 @@ def main() -> None:
     results = {language: evaluate(model, saved, language, masks, args, device) for language in args.languages}
     print(f"{'language':<12}{'tokens':>12}{'loss':>9}{'perplexity':>13}")
     for language, entry in results.items():
-        print(f"{language:<12}{entry['tokens']:>12,}{entry['loss']:>9.3f}{entry['perplexity']:>13.2f}")
+        note = f"   {entry['droppedShare']:.3%} of the tokens are not in the trimmed vocabulary" if entry["droppedShare"] else ""
+        print(f"{language:<12}{entry['tokens']:>12,}{entry['loss']:>9.3f}{entry['perplexity']:>13.2f}{note}")
     output = args.output or ROOT / "results" / f"eval-{datetime.now():%Y%m%d-%H%M%S}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "seqLen": args.seqLen, "windows": args.windows, "pool": args.pool, "languages": results}, indent=2))

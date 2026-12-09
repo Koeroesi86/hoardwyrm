@@ -31,7 +31,7 @@ was random Stack files), so the comparison favours version 1 if anything.
   training data, so they were optimistic; the table above is the honest comparison.
 - Every language compresses 1.3-1.6x better than the GPT-2 tokenizer. Go is the weakest (about 3.0 bytes/token) and did not improve with more data.
 - About 30.6k of 32.8k ids occur in at least one language; each language alone uses 19-23k ids on 1500 files (sample-limited), so per-language
-  vocab trimming would drop roughly a third of the embedding rows. Re-measure on the full corpus before trimming.
+  vocab trimming would drop roughly a third of the embedding rows. Re-measured on the full corpus: it is 1-6M rows at a sensible threshold, see `docs/vocab-trim.md`.
 - Special-token and round-trip checks pass on sample code (checked for Rust, Python, Go and TypeScript).
 - Not covered: JavaScript, HTML, CSS, Java and the other planned group languages. A tokenizer trained on four languages will compress them
   worse. Retrain once the second batch of languages is downloaded and before any model is trained on them.

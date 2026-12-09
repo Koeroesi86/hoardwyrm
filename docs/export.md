@@ -44,10 +44,16 @@ budget is an error). `--suffix-file` gives fill-in-the-middle: `<|fim_prefix|>`,
 - `complete.py` ran end to end on the CPU with and without a suffix and with a context file. The text is what an early core produces
   (it repeats the signature and imports), so it only shows the plumbing works, not the quality.
 
+- On the GPU (2026-12-09, user-run, a bundle of the live `l-core` run, `--context-tokens 131072 --max-new 64`): a prefix of all
+  `scripts/*.py` concatenated into one file ran to the end with no error. The continuation began a new `### file:` section, which is the
+  training format, then repeated `import argparse`/`import json`/`import sys` lines. Greedy decoding on an early checkpoint repeats like
+  this; it is not evidence about the bundle (the `--check` result is). The prefix was one blob without file headers, so it is not a good
+  quality test, and the prompt's length was not printed.
+
 ## Not done yet
 
-- GPU measurements of `complete.py`: memory and speed with a long prompt (the decoder numbers are in `docs/eval.md`; the bundle's model
-  is the same code but was not measured through this path).
+- GPU measurements of `complete.py`: memory, speed and the prompt's token count were not recorded (the decoder numbers are in
+  `docs/eval.md`; the bundle's model is the same code but was not measured through this path).
 - A trimmed checkpoint exported and run (only unit-tested), and a dense per-language (Hoardwyrm-S) checkpoint (none exists yet).
 - No llama.cpp or other runtime: the hybrid sliding-window/global attention is not supported out of the box, and the README's open
   question (keep a standard-architecture variant?) is still open. Quantization (int8) is not implemented or measured.

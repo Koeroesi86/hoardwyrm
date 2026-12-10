@@ -14,9 +14,9 @@ from pathlib import Path
 ALLOWED_LICENSES = frozenset(
     ["MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "CC0-1.0", "Zlib", "BSL-1.0"]
 )
-# Documentation and fundamentals sources only (scripts/data-docs.py): prose licenses that need attribution (docs/attribution.md).
+# Datasets and documentation other than the Stack code: adds licenses that need attribution (CREDITS.md, docs/attribution.md).
 # They do not apply to the Stack, whose files must pass ALLOWED_LICENSES.
-DOC_LICENSES = ALLOWED_LICENSES | {"CC-BY-2.5-CA", "CC-BY-3.0", "CC-BY-4.0", "PSF-2.0", "LicenseRef-PublicDomain"}
+DOC_LICENSES = ALLOWED_LICENSES | {"CC-BY-2.5-CA", "CC-BY-3.0", "CC-BY-4.0", "PSF-2.0", "PostgreSQL", "LicenseRef-PublicDomain"}
 SKIP_PATH = re.compile(r"(^|/)(vendor|node_modules|third_party|dist|build|target)/|\.min\.|\.pb\.go$|_generated|\.d\.ts$")
 # Repositories that hold benchmark or evaluation material; dropped whole (lowercase "owner/name"). Only the first was seen in the Stack
 # during the spot check; the others are the official benchmark repositories by name and are unverified in the data.

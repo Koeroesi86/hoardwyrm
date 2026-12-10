@@ -26,7 +26,9 @@ counted as unusable and not stored. It refuses a non-local URL unless `--allow-r
 leave the machine; check the provider's terms first (most forbid training on their outputs, and labels are a gray area).
 
 Before using a rater **check the license of the model**: the rubric output is a filter label, but the weights may be published.
-Ollama's config on this machine names `gemma4:e4b`; its license has not been checked here, so it is not recorded as approved.
+Ollama's config on this machine names `gemma4:e4b`. Gemma 4 is released under Apache 2.0
+([Google's announcement](https://opensource.googleblog.com/2026/03/gemma-4-expanding-the-gemmaverse-with-apache-20.html),
+checked 2026-12-10 through search results, not the license file), so it is approved as a rater.
 `--model` is required and stored with every rating. A thinking model may need a larger `--max-tokens` (default 16), or its answer
 arrives empty and counts as unusable. The GPU is busy with training, so the rater runs on CPU or between runs (speed not measured).
 
@@ -42,7 +44,7 @@ arrives empty and counts as unusable. The GPU is busy with training, so the rate
 
 ## Not done yet
 
-- No rating has been made: no rater is installed in this sandbox, and the license of the intended one is unchecked.
+- No rating has been made: no rater is installed in this sandbox.
 - No real classifier, so the held-out accuracy on real code is unknown.
 - Not wired in: use needs a loader pool over the scores (like `qualityMarks`) and a `train.py` flag, then `tests/resume-check.py`
   and a short A/B run on the per-language perplexity and the other evals. Without that A/B there is no way to tell whether the

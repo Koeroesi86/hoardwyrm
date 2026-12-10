@@ -376,6 +376,113 @@ Not language experts, handled elsewhere in this plan: docs (trial first, see abo
 
 Suggested order after the first four languages (TypeScript inside web, Python, Rust, Go): shell-devops, config-data, jvm, c-family. Before building any expert: check its data size and license (as done for Stack v1), build the tag-to-expert map, and measure peak memory with a probe for the larger expert set.
 
+## Open datasets: publish the training data (goal; not built)
+
+Goal: release the model together with its datasets, so others can rebuild and improve both, and keep growing the project
+dataset with publicly available data.
+
+**Rule:** we train only on what the license rules allow, and we republish only what we are allowed to redistribute.
+Check both before adding a source. We may redistribute it if:
+1. its license allows redistribution and modification, including commercial use (no share-alike, non-commercial or no-derivatives);
+2. its access terms allow re-hosting, and we can pass on any conditions they set;
+3. for generated data, the terms of the model that generated it allow publishing the output;
+4. we can ship what it requires: credit, license text, notice of changes, removal requests.
+
+Record the answer in `docs/data-sources.md`. A source we may train on but not redistribute can still be used: leave its data
+out of our release, and publish the source, version and script that fetches it.
+
+**GitHub scraper (idea; not built):** collect permissively licensed repositories for training only. The collected data is
+**not republished** (user decision 2026-12-10).
+- Same license filter as everything else; a repository without a license is skipped.
+- Record repository, commit, path, license text, copyright notice and collection date, and credit the source in `CREDITS.md`
+  (a generated repository list if there are too many to name there).
+- Follow GitHub's terms and rate limits (`docs/data-sources.md`, "GitHub terms"), redact secrets and personal data, honour removal requests.
+- The collection script is published; the data is not.
+
+**Other data we collect ourselves** is published openly, with the collection scripts:
+- Same license filter as everything else. Being publicly visible does not make code free to use: a repository without a license is skipped.
+- Each file keeps its own license and copyright notice. Collecting it does not let us relicense it.
+- Record repository, commit, path, license text and collection date at collection time, so notices need no later reconstruction.
+- Follow the site's terms and rate limits.
+- Redact secrets and personal data before publishing, and honour removal requests.
+
+Current sources:
+
+| source | redistribution | what publishing needs |
+|---|---|---|
+| The Stack v1 dedup | allowed with conditions (dataset card, read 2026-12-10) | include its Terms of Use and require users to agree to them (so a gated download); follow each file's original license, including attribution; keep up with the latest version that applies removal requests |
+| documentation and fundamentals (`scripts/data-docs.py`) | the listed licenses allow it | ship each license text and copyright notice, credit CC BY authors, state our changes |
+| benchmarks | not part of the dataset | nothing; leave them out |
+| candidate datasets (CommitPackFT, NVIDIA, Cosmopedia and others) | not checked | check all four points before download |
+
+Before the first release:
+1. Check that the Stack revision in use (`data/raw-stack/manifest.json`) is still a usable one under its removal-request rule, and how opt-outs since then are applied.
+2. Collect license texts and copyright notices. MIT, BSD and Apache require them to travel with the code; the pipeline keeps only repository, path and license name, so this needs a new step. How to get them for Stack repositories is open.
+3. Publish a stage that still has per-file provenance: `data/deduped`, or packing changed to keep licenses (`scripts/data-pack.py` keeps repository and paths, not licenses).
+4. Review redaction again: publishing raw text exposes any secret or personal data the filter missed.
+5. Write a dataset card (sources, versions, filters, drop counts, terms, removal contact) and publish the pipeline scripts with it, so the dataset can be rebuilt.
+
+## Data source candidates (not committed)
+
+Collected 2026-12-10 from web searches, not from reading each license file. Before adding one: read its license, run the
+"Open datasets" checklist, check benchmark contamination, credit it in `CREDITS.md`, and measure its effect with the eval.
+
+| source | for | adds | license as found | open point |
+|---|---|---|---|---|
+| Stack: Markdown, Shell, SQL, YAML, Dockerfile | core | READMEs, scripts, config | same allowlist as now | another download |
+| Stack: Java, C, C++ and further languages | specialists | new areas | same allowlist as now | disk space; tokenizer retrain |
+| CommitPackFT | core | commit message plus code change | per record, includes copyleft | filter per record |
+| Common Pile GitHub archive | core | GitHub discussion text | per repository | filter per record |
+| CodeContests | core | problems with solutions | CC BY 4.0, part MIT | benchmark overlap |
+| CodeSearchNet | specialists | function and docstring pairs | per source repository | probably overlaps the Stack |
+| Nemotron-Pretraining-Specialized, OpenCodeReasoning | core | synthetic code and reasoning | mostly CC BY 4.0 | skip share-alike subsets; generator terms |
+| Cosmopedia, UltraData-Code | core | synthetic textbooks, tasks | Apache 2.0 | generator terms; code origin |
+| SWE-smith | specialists | bug-fix tasks | MIT on the card, share-alike in the paper | resolve the conflict |
+| xLAM function calling | tuning stage | tool use | CC BY 4.0, gated | access terms |
+
+Added to the docs importer on 2026-12-10 (not yet imported into the data): React, Vue, Node.js, Deno, Django, Kubernetes,
+Docker, TLDR pages and PostgreSQL docs (`docs/data-sources.md`). Still open: SQLite docs (public domain, but the source is
+not a GitHub repository, which is all the importer reads).
+
+The two OpenSSF security sources are in the importer too. Further security sources, licenses read on 2026-12-10 (some from the README only):
+
+| source | adds | license | note |
+|---|---|---|---|
+| ANSSI Rust guide (`ANSSI-FR/rust-guide`) | secure Rust practice | Open Licence 2.0 | add it to `DOC_LICENSES` first |
+| CodeQL (`github/codeql`) | vulnerability queries and examples | MIT | check subfolder licenses |
+| RustSec advisories (`rustsec/advisory-db`) | Rust vulnerabilities | CC0; imported GitHub ones CC BY 4.0 | |
+| Go vulnerability database (`golang/vulndb`) | Go vulnerabilities | CC BY 4.0 (README) | |
+| PyPA advisories (`pypa/advisory-database`) | Python vulnerabilities | CC BY 4.0 | partly derived from NVD, terms not read |
+| GitHub advisories (`github/advisory-database`) | vulnerabilities, all ecosystems | CC BY 4.0 | short repetitive records; sample, do not take all |
+
+Unresolved: Semgrep rules (own license, not read), NIST Juliet test suite (no license text found).
+
+On hold: **MITRE CWE**. Its terms allow free use, including commercial, if copies keep MITRE's copyright and license, but
+say nothing about modified copies. Ask MITRE before adding it.
+
+Rejected: OWASP Cheat Sheets (CC BY-SA). Pro Git (CC BY-NC-SA).
+
+Our own data: `scripts/data-synth.py` builds bug-and-fix pairs, compiler errors with fixes (Python) and long-context lookup
+tasks (`docs/data-synth.md`). It is made from Stack code, so it is published under the Stack's terms.
+
+Not used: Magicoder-OSS-Instruct (MIT label, but generated with GPT-3.5 as far as remembered, whose terms restrict training other models).
+
+Suggested order: Stack Markdown and Shell, then bug pairs, then CommitPackFT.
+
+## Quality improvements: status (2026-12-10)
+
+| item | status | next step |
+|---|---|---|
+| Bug-and-fix pairs | built, not in the shards (`docs/data-synth.md`) | add to tokenizing before the next shard build |
+| Long-context lookup tasks | built, not in the shards | same; carry licenses through `data-pack.py` |
+| Compiler errors with fixes | built for Python | Rust, Go, TypeScript need toolchains and compiler output from the sandbox |
+| Model-rated quality filter | tooling built; rater license checked (Apache 2.0) | `quality.py sample`, `rate`, `train`, `score`; then wire into the loader and A/B |
+| Shell, config and build files | not started | download those Stack folders; add language configs |
+| Code changes over time (CommitPackFT) | not started | importer with a per-record license filter |
+| Testing (source and test pairs) | already in place: packing puts each test after its source | none |
+| Tool use (xLAM) | not started, belongs to the tuning stage | accept its access terms |
+| Does the new data help? | not measured | two tiny models, with and without it, compared on the evals (needs GPU time) |
+
 ## Decisions needed from you
 
 1. HF token and terms (blocks step 2).

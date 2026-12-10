@@ -226,7 +226,9 @@ Tested here with a dummy trainer: it started after the idle period, received SIG
 
 Code and weights: MIT (`LICENSE`; the copyright holder line is a placeholder to fill in).
 Training data is restricted to permissively licensed files (MIT, Apache-2.0, BSD, ISC and similar; allowlist in
-`docs/tokenizer.md`), with per-file provenance kept. Data options: `docs/data-sources.md`.
+`docs/tokenizer.md`), with per-file provenance kept. Other datasets and documentation may also be CC BY, with attribution.
+Every data source is credited in [CREDITS.md](CREDITS.md). The goal is to publish the datasets with the model, as far as each
+source allows redistribution, including data we collect ourselves, except data scraped from GitHub (`docs/plan.md`, "Open datasets"). Data options: `docs/data-sources.md`.
 
 ## Roadmap
 

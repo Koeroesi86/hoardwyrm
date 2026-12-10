@@ -121,6 +121,27 @@ SOURCES = [
     Source("typescript-deep-dive", "typescript", "basarat/typescript-book", ("CC-BY-4.0",), "Basarat Ali Syed", ("docs",), ("docs/**/*.md",), ("LICENSE.md",)),
     Source("clean-code-typescript", "typescript", "labs42io/clean-code-typescript", ("MIT",), "Labs42 and contributors", (), ("README.md",), ("LICENSE",)),
     Source("clean-code-python", "python", "zedr/clean-code-python", ("MIT",), "Ryan McDermott, adapted by Rigel Di Scala (zedr)", (), ("README.md",), ("LICENSE",)),
+    # frameworks and runtimes
+    Source("react-docs", "typescript", "reactjs/react.dev", ("CC-BY-4.0",), "Meta and React documentation contributors", ("src/content",), ("src/content/learn/**/*.md", "src/content/reference/**/*.md"), ("LICENSE-DOCS.md",)),
+    Source("vue-docs", "typescript", "vuejs/docs", ("CC-BY-4.0",), "Yuxi (Evan) You and Vue documentation contributors", ("src",), tuple(f"src/{folder}/**/*.md" for folder in ("guide", "api", "tutorial", "style-guide")), ("LICENSE",)),
+    Source("node-docs", "typescript", "nodejs/node", ("MIT",), "Node.js contributors", ("doc/api",), ("doc/api/*.md",), ("LICENSE",)),
+    Source("deno-docs", "typescript", "denoland/docs", ("MIT",), "the Deno authors", ("runtime", "examples"), tuple(f"{folder}/**/*.{suffix}" for folder in ("runtime", "examples") for suffix in ("md", "mdx")), ("LICENSE",)),
+    Source("django-docs", "python", "django/django", ("BSD-3-Clause",), "Django Software Foundation and contributors", ("docs",), tuple(f"docs/{folder}/**/*.txt" for folder in ("intro", "topics", "howto", "ref", "faq")), ("LICENSE",)),
+    # operations, command line and databases
+    Source(
+        "kubernetes-docs", GENERAL, "kubernetes/website", ("CC-BY-4.0",), "The Kubernetes Authors",
+        tuple(f"content/en/docs/{folder}" for folder in ("concepts", "tasks", "tutorials", "setup")),  # not reference/: generated, license unchecked
+        tuple(f"content/en/docs/{folder}/**/*.md" for folder in ("concepts", "tasks", "tutorials", "setup")), ("LICENSE",),
+    ),
+    Source("docker-docs", GENERAL, "docker/docs", ("Apache-2.0",), "Docker, Inc. and contributors", ("content/manuals", "content/reference"), ("content/manuals/**/*.md", "content/reference/**/*.md"), ("LICENSE",)),
+    Source("tldr-pages", GENERAL, "tldr-pages/tldr", ("CC-BY-4.0",), "the tldr-pages team and contributors", ("pages",), ("pages/**/*.md",), ("LICENSE.md",)),
+    Source("postgresql-docs", GENERAL, "postgres/postgres", ("PostgreSQL",), "PostgreSQL Global Development Group and the Regents of the University of California", ("doc/src/sgml",), ("doc/src/sgml/**/*.sgml",), ("COPYRIGHT",)),
+    # security; both keep images under other licenses, which the patterns never take
+    Source(
+        "openssf-python-secure-coding", "python", "ossf/python-secure-coding-guide", ("CC-BY-4.0", "MIT"), "OpenSSF and contributors",
+        (), ("0*/**/*.md", "0*/**/*.py"), ("readme.md",), sparse=False,  # the license is stated in the readme; there is no license file
+    ),
+    Source("openssf-secure-development", GENERAL, "ossf/secure-sw-dev-fundamentals", ("CC-BY-4.0",), "David A. Wheeler and the Open Source Security Foundation (OpenSSF)", ("docs",), ("docs/lfd121.md",), ("LICENSE.txt",)),
 ]
 LANGUAGES = sorted({source.language for source in SOURCES} - {GENERAL})
 

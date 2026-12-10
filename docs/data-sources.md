@@ -98,7 +98,7 @@ Checked on 2026-12-07 by web search restricted to the official sites and reposit
 `data/filtered/<language>/docs.parquet`, which the dedup stage then treats like the Stack.
 
 - **Source and version:** the repositories and commits in [attribution.md](attribution.md). An existing clone is not updated; delete it to take a newer commit.
-- **License filter:** `DOC_LICENSES` (`scripts/filters.py`) is the Stack allowlist plus CC BY 3.0, CC BY 4.0, PSF 2.0 and public domain. The wider set applies to these sources only. A source fails if its license files are missing. PEPs are checked per file: public domain or CC0 wording, and no Open Publication License.
+- **License filter:** `DOC_LICENSES` (`scripts/filters.py`) is the Stack allowlist plus CC BY 3.0, CC BY 4.0, PSF 2.0 and public domain. The wider set applies to these sources and, since 2026-12-10, to any further dataset with attribution in `CREDITS.md`; the Stack keeps its own allowlist. A source fails if its license files are missing. PEPs are checked per file: public domain or CC0 wording, and no Open Publication License.
 - **Opt-out:** these are projects' own published documentation under open licenses, so there is no opt-out list. To remove a source, delete its entry in `SOURCES` and rebuild.
 - **Other filters:** content rules, benchmark leakage and redaction apply. Line-length and alphanumeric rules do not. All rows are train, so the eval stays code only.
 - **Left out:** the Go wiki (license only inferred), MDN, textbooks and TheAlgorithms (not official documentation).
@@ -144,3 +144,54 @@ the shards are rebuilt. The effect on the model is untested.
 - Whether the Go wiki is covered by the site-wide CC BY notice (inferred only).
 - The Stack's full language list, and whether its markdown files are worth the download.
 - How attribution under CC BY applies to model weights. Keep a list of CC BY sources from the start.
+
+## GitHub terms (for our own collector)
+
+Decision (2026-12-10): GitHub data we scrape is used for training with license and credit recorded, and is not republished.
+
+Read on 2026-12-10: [Acceptable Use Policies](https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies),
+[Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (effective 2026-04-27; the last sections only as a summary),
+[REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Not legal advice.
+
+These pages neither expressly allow nor forbid collecting public code for model training and republishing it as a dataset.
+
+| topic | what the pages say |
+|---|---|
+| right to reuse code | a public repository alone only lets others view and fork it through GitHub (ToS D.5); wider rights come from its license |
+| permitted data uses | AUP 7 names research (public, non-personal data, open-access publications) and archiving; an open dataset is not named |
+| personal data | use only for the purpose the user authorised, answer removal requests promptly, follow GitHub's privacy statement (AUP 8); no spam or selling it |
+| load | no excessive automated bulk activity (AUP 4); abusive API use can get access suspended (ToS H); no sharing tokens to get past limits |
+| API rate | 5,000 requests per hour with a token, 60 without; at most 100 concurrent; no numeric limit for `git clone` is given |
+
+Rules for a collector, our reading of the above:
+- Only repositories with a license on the allowlist, read from the repository itself. Keep the license text and copyright notice, and credit the repository.
+- One token, sequential requests, stop and wait when rate limited.
+- Drop commit author data and redact e-mail addresses; publish a removal contact and act on it.
+
+## Added: framework, operations and database documentation (2026-12-10)
+
+Nine more entries in `SOURCES`, same importer and filters, train split only. Licenses were read from each repository's license file;
+commits and holders are in [attribution.md](attribution.md). Redistribution is allowed by all, with the license text, credit and a note of changes.
+`PostgreSQL` was added to `DOC_LICENSES`.
+
+| sources | license | language tag |
+|---|---|---|
+| React, Vue | CC BY 4.0 | TypeScript |
+| Node.js (`doc/api`), Deno | MIT | TypeScript |
+| Django | BSD-3-Clause | Python |
+| Kubernetes (concepts, tasks, tutorials, setup; not the generated reference) | CC BY 4.0 | spread over the four |
+| Docker | Apache-2.0 | spread |
+| TLDR pages (English) | CC BY 4.0 | spread |
+| PostgreSQL | PostgreSQL License | spread |
+
+Measured with `check`: 10,423 files and 44.3 M characters kept. Not imported yet: `import`, dedup, pack and tokenize have not been rerun,
+so no training data contains them. The effect on the model is untested.
+
+## Added: security (2026-12-10)
+
+| source | license, where read | taken | measured with `check` |
+|---|---|---|---|
+| `ossf/python-secure-coding-guide` | CC BY 4.0 text, MIT code (readme; the repository has no license file) | numbered topic folders, Markdown and Python; Python tag | 232 files, 652,420 characters |
+| `ossf/secure-sw-dev-fundamentals` | CC BY 4.0 (`LICENSE.txt`) | `docs/lfd121.md`; tagged with one of the four languages | 1 file, 802,340 characters |
+
+Images, some under other licenses (including non-commercial), are not taken. Not imported into the data yet.

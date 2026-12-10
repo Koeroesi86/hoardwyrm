@@ -40,3 +40,14 @@ Changes made to the texts: mdBook includes inlined, secrets and e-mail addresses
 | typescript-deep-dive | typescript | https://github.com/basarat/typescript-book | `e31fe92c3afe` | CC-BY-4.0 | Basarat Ali Syed |
 | clean-code-typescript | typescript | https://github.com/labs42io/clean-code-typescript | `05a25e8fb8f4` | MIT | Labs42 and contributors |
 | clean-code-python | python | https://github.com/zedr/clean-code-python | `dfa0f7c24a4f` | MIT | Ryan McDermott, adapted by Rigel Di Scala (zedr) |
+| react-docs | typescript | https://github.com/reactjs/react.dev | `3d9862bce961` | CC-BY-4.0 | Meta and React documentation contributors |
+| vue-docs | typescript | https://github.com/vuejs/docs | `f66b5825d64a` | CC-BY-4.0 | Yuxi (Evan) You and Vue documentation contributors |
+| node-docs | typescript | https://github.com/nodejs/node | `92d2e0da6d6b` | MIT | Node.js contributors |
+| deno-docs | typescript | https://github.com/denoland/docs | `3776a5cd123e` | MIT | the Deno authors |
+| django-docs | python | https://github.com/django/django | `6cd96370d221` | BSD-3-Clause | Django Software Foundation and contributors |
+| kubernetes-docs | general | https://github.com/kubernetes/website | `c0990f451bd4` | CC-BY-4.0 | The Kubernetes Authors |
+| docker-docs | general | https://github.com/docker/docs | `ae91be2d2cd9` | Apache-2.0 | Docker, Inc. and contributors |
+| tldr-pages | general | https://github.com/tldr-pages/tldr | `5fa4c185be8b` | CC-BY-4.0 | the tldr-pages team and contributors |
+| postgresql-docs | general | https://github.com/postgres/postgres | `e4c6e04468ad` | PostgreSQL | PostgreSQL Global Development Group and the Regents of the University of California |
+| openssf-python-secure-coding | python | https://github.com/ossf/python-secure-coding-guide | `f86bd28c043f` | CC-BY-4.0, MIT | OpenSSF and contributors |
+| openssf-secure-development | general | https://github.com/ossf/secure-sw-dev-fundamentals | `2f25911522f7` | CC-BY-4.0 | David A. Wheeler and the Open Source Security Foundation (OpenSSF) |

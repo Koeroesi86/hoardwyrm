@@ -46,8 +46,14 @@ class NonCodeRules(unittest.TestCase):
         self.assertIsNone(nonCodeReason("<TSettings>value;", "cast.ts"))
 
     def testDocumentLicensesDoNotWidenTheStackAllowlist(self) -> None:
-        self.assertFalse({"CC-BY-2.5-CA", "CC-BY-3.0", "CC-BY-4.0", "PSF-2.0"} & ALLOWED_LICENSES)
+        self.assertFalse({"CC-BY-2.5-CA", "CC-BY-3.0", "CC-BY-4.0", "PSF-2.0", "PostgreSQL"} & ALLOWED_LICENSES)
         self.assertTrue(all(set(source.licenses) <= DOC_LICENSES for source in docs.SOURCES))
+
+
+class Credits(unittest.TestCase):
+    def testEveryDocumentSourceIsCredited(self) -> None:
+        credited = (SCRIPTS.parent / "CREDITS.md").read_text()
+        self.assertEqual([source.repo for source in docs.SOURCES if f"https://github.com/{source.repo})" not in credited], [])
 
 
 class DocumentImport(unittest.TestCase):

@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EXIT_INTERRUPTED = 75
 # settings newer than some checkpoints, with the value those runs used
 ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False}
+ANNEAL_SETTINGS = ("annealShare", "annealFrom")  # may change on resume while annealing has not begun
 MIXTURE = {"ffnHidden": 1408, "expertFfn": 1408}  # the decided mixture recipe (CLAUDE.md)
 
 
@@ -249,6 +250,12 @@ def load(path: Path) -> dict:
     return {**saved, "run": {**ADDED_SETTINGS, **saved["run"]}}
 
 
+def annealUnused(settings: dict, step: int) -> bool:
+    """No step before `step` was drawn from the annealing sampler under these settings."""
+    totalSteps = sum(stageSteps(SCHEDULES[settings["schedule"]], settings["totalTokens"]))
+    return not settings["annealShare"] or step <= int(totalSteps * settings["annealFrom"])
+
+
 def startingPoint(args: argparse.Namespace) -> dict:
     existing = checkpoints(args.runDir)
     if existing and not args.resume:
@@ -256,10 +263,16 @@ def startingPoint(args: argparse.Namespace) -> dict:
     if not existing:
         return load(Path(args.initFrom)) if args.initFrom else {}
     saved = load(existing[-1])
-    changed = {name: (saved["run"][name], value) for name, value in runSettings(args).items() if saved["run"][name] != value}
+    given = runSettings(args)
+    annealFree = all(annealUnused(settings, saved["step"]) for settings in (saved["run"], {**saved["run"], **{name: given[name] for name in ANNEAL_SETTINGS}}))
+    allowed = ANNEAL_SETTINGS if annealFree else ()
+    changed = {name: (saved["run"][name], value) for name, value in given.items() if saved["run"][name] != value}
+    refused = {name: values for name, values in changed.items() if name not in allowed}
+    if refused:
+        raise SystemExit(f"settings differ from {existing[-1]} (saved, given): {refused}")
     if changed:
-        raise SystemExit(f"settings differ from {existing[-1]} (saved, given): {changed}")
-    return saved
+        print(f"settings changed before annealing begins (saved, given): {changed}", flush=True)
+    return {**saved, "run": given}
 
 
 @dataclass

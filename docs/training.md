@@ -75,7 +75,9 @@ changes the model or its memory needs a probe run and the resume check before it
 | `--train-final-norm` | with `--freeze-core`, also trains the last norm (it is shared, so each specialist then has its own copy of the core) | compare below |
 | `--profile 5` | writes the time per operation of 5 steps to `<run>/profile.txt` | |
 
-Only a checkpoint written by the same settings resumes. A core checkpoint without adapters can start an `--adapter-rank` run
+Only a checkpoint written by the same settings resumes. The exception is annealing: `--anneal-share` and `--anneal-from` can be
+added or changed on `--resume` as long as the run has not reached the step where annealing begins (under both the old and the new
+values), because every step before it is drawn the same way. A core checkpoint without adapters can start an `--adapter-rank` run
 through `--init-from`.
 
 **Specialists.** `--schedule specialist`: 300M tokens, 4k (70%), 32k (25%), 128k (5%), peak learning rate 1e-4, quality share
@@ -253,6 +255,21 @@ Held-out eval, 64 windows of 4096 tokens per language (random weights give about
 
 The trainer works end to end on real data. These numbers are the baseline for comparing data changes at the same size and
 token count. Differences between languages are not a quality ranking: each language has its own eval text.
+
+## Annealing added to the core run (2026-12-10)
+
+```
+.venv/bin/python tests/resume-check.py --extras
+```
+
+`l-core` was started without annealing; `--anneal-share 0.6` is to be added on resume (from 85% of the steps, step 76,069 of
+89,493, inside the 32k stage). All resume cases pass on the tiny preset, and a run that gets annealing at step 3 ends with
+weights identical to one that had it from step 0. Adding it after annealing should have begun is refused.
+
+A second sampler opens every shard again, which would have passed the default limit of 1024 open files with the 394 training
+shards, so the loader now shares one memory map per shard. Both samplers at 4k, 32k and 128k then hold 399 open files.
+
+The 0.6 share is a guess and the benefit is not measured. The eval split is not filtered, so perplexity may not show it.
 
 ## Not tested yet
 

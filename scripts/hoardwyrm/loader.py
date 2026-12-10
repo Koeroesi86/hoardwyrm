@@ -11,6 +11,7 @@ Windows from either pool can still run on into whatever follows a short document
 """
 
 from dataclasses import dataclass
+from functools import cache
 from itertools import accumulate
 from pathlib import Path
 
@@ -50,6 +51,12 @@ def qualityMarks(path: Path) -> np.ndarray:
 POOLS = {"docs": docsMarks, "quality": qualityMarks}  # document subsets that can be sampled more often
 
 
+@cache
+def mapTokens(path: Path) -> np.ndarray:
+    """One memory map per file, shared by every stream: each map holds a file descriptor, and annealing needs two samplers."""
+    return np.memmap(path, dtype=np.uint16, mode="r")
+
+
 def openShard(path: Path, minDocTokens: int, seqLen: int, pool: str | None = None) -> Shard | None:
     """One .bin file with its index; None when it cannot give a window (too short, or no document long enough)."""
     if path.stat().st_size // 2 < seqLen + 1:
@@ -60,7 +67,7 @@ def openShard(path: Path, minDocTokens: int, seqLen: int, pool: str | None = Non
     keep = keep & POOLS[pool](path) if pool else keep
     if not keep.any():
         return None
-    return Shard(np.memmap(path, dtype=np.uint16, mode="r"), offsets[:-1][keep], offsets[1:][keep], np.cumsum(lengths[keep]))
+    return Shard(mapTokens(path), offsets[:-1][keep], offsets[1:][keep], np.cumsum(lengths[keep]))
 
 
 class LanguageStream:

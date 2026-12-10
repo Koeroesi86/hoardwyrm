@@ -1,7 +1,7 @@
 """Does an interrupted and resumed run end up where an uninterrupted one does? Needs the GPU and data/shards.
 
     python tests/resume-check.py
-    python tests/resume-check.py --extras     # also the optional features
+    python tests/resume-check.py --extras     # also the optional features, and adding annealing to a run on resume
     python tests/resume-check.py --long       # only the large mixture at 128k (activation offload)
 
 For a dense and a mixture model (tiny preset, 12 steps over two sequence lengths) it trains three times: straight through,
@@ -33,6 +33,8 @@ EXTRAS = {  # the optional training features, checked with --extras
     "compiled": ["--compile-blocks"],
     "adapters": [*MIXTURE, "--adapter-rank", "4"],
 }
+ANNEAL_ADDED_AT = 3  # annealing starts at step 6 of 12 with the "anneal" flags
+ANNEAL_TOO_LATE = 7
 LONG = {  # later flags override BASE
     "long": ["--preset", "large", "--mixture", "--schedule", "memory", "--total-tokens", "524288", "--language-block", "1"],
 }
@@ -88,6 +90,22 @@ def check(label: str, extra: list[str], root: Path, stops: tuple[int, ...]) -> b
     return all([checkResume(label, extra, straight, noise, stop) for stop in stops])
 
 
+def checkAnnealAdded(root: Path) -> bool:
+    """A run started without annealing and resumed with it equals one that had it from the start; too late, it is refused."""
+    anneal = EXTRAS["anneal"]
+    straight, added, late = (root / f"anneal-{name}" for name in ("from-start", "added", "late"))
+    train(straight, anneal, 0)
+    train(added, ["--stop-after", str(ANNEAL_ADDED_AT)], 75)
+    train(added, [*anneal, "--resume"], 0)
+    difference = largestDifference(weights(straight), weights(added))
+    train(late, ["--stop-after", str(ANNEAL_TOO_LATE)], 75)
+    train(late, [*anneal, "--resume"], 1)
+    passed = difference <= 1e-6
+    print(f"anneal added at {ANNEAL_ADDED_AT}   vs from the start {difference:.2e}   refused at {ANNEAL_TOO_LATE}   {'ok' if passed else 'FAILED'}")
+    print(f"         {firstDivergence(straight, added)}")
+    return passed
+
+
 def selected() -> tuple[dict[str, list[str]], tuple[int, ...]]:
     if "--long" in sys.argv:
         return LONG, LONG_STOPS
@@ -100,6 +118,8 @@ def main() -> None:
     (ROOT / "checkpoints").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "checkpoints", prefix="resume-check-") as directory:
         results = [check(label, extra, Path(directory), stops) for label, extra in cases.items()]
+        if "--extras" in sys.argv:
+            results.append(checkAnnealAdded(Path(directory)))
     sys.exit(0 if all(results) else 1)
 
 

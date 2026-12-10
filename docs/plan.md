@@ -14,8 +14,8 @@ Legend: **[you]** needs your action, **[me]** I can do it, **Done when** is the 
 | 1 Tokenizer | done (`docs/tokenizer.md`) |
 | 2 Data pipeline | filter, exact dedup, repo packing, tokenize and shard done; official docs and fundamentals imported (`docs/data-sources.md`, 0.04-0.17% of the data). The model-rated quality classifier is built and tested but has no ratings yet (`docs/quality.md`); the core run started without it |
 | 3 Training script | done (`docs/training.md`) |
-| 4 Core pretraining | running: `l-core` (`large` mixture, 3B tokens, 4k stage, step 9,919 of 89,493 evaluated); trained on code plus `--docs-share 0.01`, without `--quality-share` or annealing |
-| 5 Eval harness | perplexity, FIM, retrieval and repo-level evals have run on the core; pass@1 written; KV-cache decoder measured (`docs/eval.md`) |
+| 4 Core pretraining | running: `l-core` (`large` mixture, 3B tokens, 4k stage, step 32,652 of 89,493 evaluated); trained on code plus `--docs-share 0.01`, without `--quality-share` or annealing |
+| 5 Eval harness | perplexity, FIM, retrieval and repo-level evals have run on the core; pass@1 run on the core for Python, TypeScript and Rust (near zero); KV-cache decoder measured (`docs/eval.md`) |
 | 6 Specialization | vocabulary trimming and the specialist schedule written, not run on real specialists |
 | 7 Export | bundle format, exporter and a completion CLI written and checked on CPU (`docs/export.md`); not measured on the GPU; no llama.cpp path, no quantization |
 

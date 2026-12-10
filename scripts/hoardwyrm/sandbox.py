@@ -26,7 +26,7 @@ RUNNERS = {
     "python": Runner("main.py", "python3 main.py", "assert 1 + 1 == 2\n"),
     "typescript": Runner("main.ts", "node --experimental-strip-types main.ts", "const two: number = 2;\n"),
     "go": Runner("main_test.go", "go test main_test.go", 'package main_test\nimport "testing"\nfunc TestHello(t *testing.T) {}\n'),
-    "rust": Runner("main.rs", "rustc --test main.rs -o /tmp/main && /tmp/main", "fn main() {}\n"),
+    "rust": Runner("main.rs", "rustc main.rs -o /tmp/main && /tmp/main", "fn main() {}\n"),
 }
 
 

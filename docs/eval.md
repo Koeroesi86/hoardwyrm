@@ -187,3 +187,52 @@ were not recorded. Results: `results/retrieval-20261209-065318.json` and `-06540
 Exact match is 2 to 8 lines per language, too few to rank languages. The loss is the steadier number. The CPU trial on
 `s-smoke` (10 tasks per language) had exact 0% and line loss 3.4 to 5.3, so the model fills in lines better than the small one
 did; the two runs differ in task count, so this is a rough comparison. Results: `results/fim-20261209-062424.json`.
+
+## Core run at step 32,652 (2026-12-10)
+
+`l-core` (large mixture, 1,070M of 3,000M training tokens, still in the 4k stage), laptop GPU, trainer stopped. Same commands
+and defaults as the step 9,919 runs above, on a hard link of `checkpoints/l-core/step-00032652.pt`.
+
+Held-out loss and fill-in-the-middle (step 9,919 → 32,652). Results: `results/eval-20261210-193947.json`, `results/fim-20261210-194311.json`.
+
+| language | held-out loss | FIM line loss | FIM exact match |
+|---|---|---|---|
+| go | 1.352 → 1.132 | 1.616 → 1.104 | 4.0% → 16.5% |
+| python | 1.717 → 1.520 | 2.134 → 1.741 | 1.0% → 6.5% |
+| rust | 1.307 → 1.079 | 1.851 → 1.326 | 2.5% → 9.0% |
+| typescript | 1.516 → 1.248 | 1.831 → 1.329 | 2.5% → 8.5% |
+
+Retrieval at 4096, 10 cases per language (exact match / loss in nats). Results: `results/retrieval-20261210-194342.json`.
+
+| 4096 | control | depth 0 | 0.25 | 0.5 | 0.75 | 1 |
+|---|---|---|---|---|---|---|
+| python | 0% / 2.64 | 0% / 0.89 | 0% / 0.81 | 20% / 0.62 | 40% / 0.54 | 70% / 0.36 |
+| typescript | 0% / 3.27 | 0% / 1.24 | 0% / 1.00 | 20% / 0.70 | 20% / 0.61 | 20% / 0.39 |
+| go | 0% / 2.88 | 30% / 0.53 | 60% / 0.33 | 80% / 0.25 | 80% / 0.19 | 90% / 0.12 |
+| rust | 0% / 2.60 | 0% / 1.13 | 10% / 0.82 | 10% / 0.71 | 20% / 0.48 | 100% / 0.17 |
+
+Repository-level completion at 4096, loss of the true line in nats (all tasks). The 32768 rows are within 0.04 of these.
+Results: `results/repo-20261210-201305.json`.
+
+| language | none | repo | foreign | gain from repo (at step 9,919) |
+|---|---|---|---|---|
+| go | 1.44 | 1.17 | 1.44 | 0.27 (0.27) |
+| python | 2.15 | 1.85 | 2.19 | 0.30 (0.29) |
+| rust | 1.99 | 1.68 | 2.02 | 0.31 (0.30) |
+| typescript | 1.94 | 1.56 | 2.04 | 0.38 (0.43) |
+
+pass@1, first full run (greedy, `--toolchain` node 26; Go not installed). Results: `results/pass-20261210-202322.json`
+(Python, TypeScript) and `results/pass-20261210-203019.json` (Rust).
+
+| language | tasks | pass@1 |
+|---|---:|---:|
+| python | 164 | 0.0% |
+| typescript | 159 | 1.3% (2 tasks: `strlen`, `add`) |
+| rust | 156 | 0.0% |
+
+The first Rust run reported 14.1%, which was wrong: the runner compiled with `rustc --test`, which does not run `main()`, where
+the MultiPL-E assertions are, so every program that compiled passed (the Rust list in `pass-20261210-202322.json` is invalid).
+Fixed in `scripts/hoardwyrm/sandbox.py`; a failing assertion now fails in Rust, Python and TypeScript.
+
+Conclusion: next-token loss, line completion and use of nearby context all improved clearly; the model still cannot solve
+benchmark tasks, and the extra gain from repository files is unchanged.

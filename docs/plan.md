@@ -412,8 +412,10 @@ Current sources:
 |---|---|---|
 | The Stack v1 dedup | allowed with conditions (dataset card, read 2026-12-10) | include its Terms of Use and require users to agree to them (so a gated download); follow each file's original license, including attribution; keep up with the latest version that applies removal requests |
 | documentation and fundamentals (`scripts/data-docs.py`) | the listed licenses allow it | ship each license text and copyright notice, credit CC BY authors, state our changes |
+| CommitPackFT (`scripts/data-commits.py`) | not settled: we train on it, and leave it out of a release until checked | publish the revision and the script; check removal requests and what notices each record needs |
+| synthetic tasks (`scripts/data-synth.py`) | made from Stack files, so the Stack row applies | same as the Stack |
 | benchmarks | not part of the dataset | nothing; leave them out |
-| candidate datasets (CommitPackFT, NVIDIA, Cosmopedia and others) | not checked | check all four points before download |
+| candidate datasets (NVIDIA, Cosmopedia and others) | not checked | check all four points before download |
 
 Before the first release:
 1. Check that the Stack revision in use (`data/raw-stack/manifest.json`) is still a usable one under its removal-request rule, and how opt-outs since then are applied.
@@ -440,8 +442,8 @@ Collected 2026-12-10 from web searches, not from reading each license file. Befo
 | SWE-smith | specialists | bug-fix tasks | MIT on the card, share-alike in the paper | resolve the conflict |
 | xLAM function calling | tuning stage | tool use | CC BY 4.0, gated | access terms |
 
-Added to the docs importer on 2026-12-10 (not yet imported into the data): React, Vue, Node.js, Deno, Django, Kubernetes,
-Docker, TLDR pages and PostgreSQL docs (`docs/data-sources.md`). Still open: SQLite docs (public domain, but the source is
+Added to the docs importer and imported on 2026-12-10, for the next build (`docs/data-next.md`): Kubernetes, Docker, TLDR
+pages and PostgreSQL docs for the base; React, Vue, Node.js, Deno and Django docs for specialists only (`docs/data-sources.md`). Still open: SQLite docs (public domain, but the source is
 not a GitHub repository, which is all the importer reads).
 
 The two OpenSSF security sources are in the importer too. Further security sources, licenses read on 2026-12-10 (some from the README only):
@@ -473,15 +475,15 @@ Suggested order: Stack Markdown and Shell, then bug pairs, then CommitPackFT.
 
 | item | status | next step |
 |---|---|---|
-| Bug-and-fix pairs | built, not in the shards (`docs/data-synth.md`) | add to tokenizing before the next shard build |
-| Long-context lookup tasks | built, not in the shards | same; carry licenses through `data-pack.py` |
-| Compiler errors with fixes | built for Python | Rust, Go, TypeScript need toolchains and compiler output from the sandbox |
+| Bug-and-fix pairs, long-context lookups | generated (`docs/data-synth.md`) | v2 build (`docs/data-next.md`) |
+| Compiler errors with fixes | generated for Python | Rust, Go, TypeScript need toolchains and compiler output from the sandbox |
+| Code changes over time (CommitPackFT) | imported | v2 build |
+| Shell, config and build files | code ready | download (needs Hugging Face login), filter, v2 build |
+| Framework docs | built for specialists only | combine with the v2 shards |
 | Model-rated quality filter | tooling built; rater license checked (Apache 2.0) | `quality.py sample`, `rate`, `train`, `score`; then wire into the loader and A/B |
-| Shell, config and build files | not started | download those Stack folders; add language configs |
-| Code changes over time (CommitPackFT) | not started | importer with a per-record license filter |
 | Testing (source and test pairs) | already in place: packing puts each test after its source | none |
 | Tool use (xLAM) | not started, belongs to the tuning stage | accept its access terms |
-| Does the new data help? | not measured | two tiny models, with and without it, compared on the evals (needs GPU time) |
+| Does the new data help? | not measured | compare the core before and after the v2 round on the evals |
 
 ## Decisions needed from you
 

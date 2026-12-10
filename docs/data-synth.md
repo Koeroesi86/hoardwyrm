@@ -10,8 +10,9 @@
 
     python scripts/data-synth.py run --task bug-fix --limit 1000
 
-Output: `data/synth/<task>/<language>.parquet`, with the columns of the documentation rows and `repo` prefixed `synth:<task>:`.
-Only train rows are used, so eval repositories stay unseen.
+Output: `data/filtered/<language>/synth-<task>.parquet`, with the columns of the documentation rows and `repo` prefixed
+`synth:<task>:`; the next dedup run picks it up (`docs/data-next.md`). Only train rows of source code are used, so eval
+repositories stay unseen. Tokenizing never applies fill-in-the-middle to these documents.
 
 ## Trial run (2026-12-10)
 
@@ -36,5 +37,4 @@ compiler messages in the samples matched their fixes. Whether any of this improv
 - `find-definition` documents have an empty license list, because `data-pack.py` does not keep it. Every input file passed the
   license filter, but fix this before publishing them.
 - The documents contain Stack code, so publishing them follows the Stack's terms (`docs/plan.md`, "Open datasets").
-- No pipeline stage reads `data/synth`. Adding it means a tokenize change and new shards, which must wait for a run that does
-  not depend on the current ones.
+- The data is not in the shards the `l-core` run uses.

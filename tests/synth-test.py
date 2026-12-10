@@ -2,6 +2,7 @@
 
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -60,6 +61,62 @@ class FindDefinition(unittest.TestCase):
 
     def testLimit(self) -> None:
         self.assertEqual(len(synth.generate([FILE] * 5, synth.TASKS["bug-fix"], "python", 2)), 2)
+
+
+def load(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent.parent / "scripts" / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+COMMIT = {
+    "commit": "a" * 40, "old_file": "x.py", "new_file": "x.py", "old_contents": "def add(a, b):\n    return a - b\n",
+    "new_contents": "def add(a, b):\n    return a + b\n", "message": "Fix the sign in add", "license": "mit", "repos": "a/b",
+}
+
+
+class Commits(unittest.TestCase):
+    def setUp(self) -> None:
+        self.commits = load("datacommits", "data-commits.py")
+        self.index = self.commits.BenchmarkIndex([])
+
+    def build(self, record: dict) -> list[dict]:
+        return list(self.commits.buildRows([record], "python", self.index, self.commits.Counter()))
+
+    def testDocumentShowsTheMessageAndTheChange(self) -> None:
+        self.assertFalse(self.commits.isEvalRepo("a/b"))
+        [row] = self.build(COMMIT)
+        self.assertIn("Commit message: Fix the sign in add", row["content"])
+        self.assertIn("\n-    return a - b\n+    return a + b\n", row["content"])
+        self.assertEqual(row["licenses"], ["MIT"])
+
+    def testOtherLicensesAndEvalRepositoriesAreDropped(self) -> None:
+        for license in ("agpl-3.0", "lgpl-2.1", "mpl-2.0", "unknown"):
+            self.assertEqual(self.build({**COMMIT, "license": license}), [], license)
+        evalRepo = next(name for name in (f"o/r{number}" for number in range(1000)) if self.commits.isEvalRepo(name))
+        self.assertEqual(self.build({**COMMIT, "repos": f"a/b,{evalRepo}"}), [])
+
+
+class Combine(unittest.TestCase):
+    def testExtraTrainShardsAreLinkedBesideTheBaseOnes(self) -> None:
+        combine = load("datacombine", "data-combine.py").combine
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("base/go/train-pack-0.bin", "base/go/eval-pack-0.bin", "extra/go/train-pack-0.bin", "extra/go/eval-pack-0.bin"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(name)
+            combine(root / "base", root / "extra", root / "out")
+            self.assertEqual(sorted(path.name for path in (root / "out/go").iterdir()), ["eval-pack-0.bin", "train-extra-pack-0.bin", "train-pack-0.bin"])
+            self.assertEqual((root / "out/go/train-extra-pack-0.bin").read_text(), "extra/go/train-pack-0.bin")
+
+
+class Hashes(unittest.TestCase):
+    def testSynthHashFitsTheDedupStage(self) -> None:
+        self.assertLess(int(synth.bugFix(FILE, "python")["contentHash"], 16), 2**64)
+
+    def testDocumentationIsNotUsedAsSourceCode(self) -> None:
+        self.assertEqual(synth.generate([{**FILE, "repo": "docs:a/b#0"}], synth.TASKS["bug-fix"], "python", 5), [])
 
 
 if __name__ == "__main__":

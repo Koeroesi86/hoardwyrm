@@ -8,11 +8,19 @@ including work under licenses that never asked for credit. Thank you.
 **[The Stack (deduplicated)](https://huggingface.co/datasets/bigcode/the-stack-dedup)** by the [BigCode project](https://www.bigcode-project.org/),
 revision `17cad72c886a`. Kocetkov et al., *The Stack: 3 TB of permissively licensed source code*, 2022.
 
-We use its TypeScript, Python, Rust and Go files, and only those whose every detected license is one of:
+We use its TypeScript, Python, Rust and Go files (and, from the next data build, Markdown, shell, SQL, YAML and Dockerfiles),
+and only those whose every detected license is one of:
 0BSD, Apache-2.0, BSD-2-Clause, BSD-3-Clause, BSL-1.0, CC0-1.0, ISC, MIT, MIT-0, Unlicense, Zlib.
 
 The code belongs to its authors: the developers of the public repositories collected in The Stack. There are too many to
 name here. The pipeline keeps the repository, path and license of each file up to the deduplicated stage.
+
+## Code changes
+
+[CommitPackFT](https://huggingface.co/datasets/bigcode/commitpackft) by BigCode (Muennighoff et al., "OctoPack:
+Instruction Tuning Code Large Language Models", 2023), revision `fc56fe33c030`. Dataset license: MIT. Each record carries the
+license of its repository, and we keep only those on the allowlist above. The authors of those repositories wrote the code and
+the commit messages.
 
 ## Documentation and coding fundamentals
 

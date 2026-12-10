@@ -11,6 +11,8 @@ Per file, in this order: metadata filters (license allowlist, line lengths, alph
 secret and e-mail redaction. Survivors get a train/eval split by repository hash. Exact and near duplicates are NOT removed here;
 that is the next stage (the output carries `contentHash` for it).
 
+Shards of GENERAL_FOLDERS (Markdown, shell, SQL, YAML, Dockerfiles) are spread over the languages.
+
 Input: data/raw-stack/<language>/*.parquet (scripts/data-download.py). Output: data/filtered/<language>/<shard>.parquet plus
 <shard>.stats.json, and data/benchmarks/items.jsonl. Resumable: shards with an output file are skipped. Writes only under data/.
 """
@@ -18,6 +20,7 @@ Input: data/raw-stack/<language>/*.parquet (scripts/data-download.py). Output: d
 import argparse
 import json
 import os
+import re
 import signal
 import sys
 from collections import Counter
@@ -35,6 +38,8 @@ RAW = ROOT / "data" / "raw-stack"
 OUT = ROOT / "data" / "filtered"
 BENCHMARKS = ROOT / "data" / "benchmarks" / "items.jsonl"
 LANGUAGES = ["typescript", "python", "rust", "go"]  # folder names under data/raw-stack
+# raw folders that are not a language of their own: each shard goes to one of LANGUAGES in turn, as <folder>-<shard>
+GENERAL_FOLDERS = ["markdown", "shell", "sql", "yaml", "dockerfile"]
 BATCH_ROWS = 2048
 READ_COLUMNS = [
     "hexsha", "size", "max_stars_repo_path", "max_stars_repo_name", "max_stars_repo_licenses", "max_stars_count",
@@ -125,9 +130,19 @@ def writeAudit(target: Path, audit: list[dict]) -> None:
         path.write_text("".join(json.dumps(record) + "\n" for record in audit))
 
 
-def filterShard(source: str, language: str, limitRows: int) -> dict:
+def targetOf(source: Path) -> tuple[Path, str]:
+    """Output file and language of a raw shard."""
+    folder = source.parent.name
+    if folder not in GENERAL_FOLDERS:
+        return OUT / folder / source.name, folder
+    number = int(re.search(r"\d+", source.name).group()) + GENERAL_FOLDERS.index(folder)  # data-00012-of-00186 -> 12
+    language = LANGUAGES[number % len(LANGUAGES)]
+    return OUT / language / f"{folder}-{source.name}", language
+
+
+def filterShard(source: str, limitRows: int) -> dict:
     """Filter one parquet shard and write the result next to its stats. Returns the stats."""
-    target = OUT / language / Path(source).name
+    target, language = targetOf(Path(source))
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
     stats: Counter = Counter()
@@ -149,9 +164,9 @@ def filterShard(source: str, language: str, limitRows: int) -> dict:
     return dict(stats)
 
 
-def pendingShards(languages: list[str], maxShards: int) -> list[tuple[str, str]]:
-    shards = [(str(path), language) for language in languages for path in sorted((RAW / language).glob("*.parquet"))]
-    todo = [(path, language) for path, language in shards if not (OUT / language / Path(path).name).exists()]
+def pendingShards(folders: list[str], maxShards: int) -> list[str]:
+    shards = [path for folder in folders for path in sorted((RAW / folder).glob("*.parquet"))]
+    todo = [str(path) for path in shards if not targetOf(path)[0].exists()]
     return todo[: maxShards or None]
 
 
@@ -161,7 +176,7 @@ def run(args: argparse.Namespace) -> None:
     todo = pendingShards(args.languages, args.maxShards)
     print(f"{len(todo)} shard(s) to filter with {args.workers} worker(s)", flush=True)
     with ProcessPoolExecutor(args.workers, initializer=initWorker) as pool:
-        futures = [(path, pool.submit(filterShard, path, language, args.limitRows)) for path, language in todo]
+        futures = [(path, pool.submit(filterShard, path, args.limitRows)) for path in todo]
         for number, (path, future) in enumerate(futures, 1):
             stats = future.result()
             print(f"[{number}/{len(futures)}] {Path(path).parent.name}/{Path(path).name}: kept {stats['rowsOut']} of {stats['rowsIn']}", flush=True)
@@ -197,7 +212,7 @@ def parseArgs() -> argparse.Namespace:
     commands.add_parser("benchmarks", help="fetch benchmark tasks for leakage removal")
     commands.add_parser("report", help="print totals from the stats files")
     runner = commands.add_parser("run", help="filter downloaded shards")
-    runner.add_argument("--languages", nargs="+", choices=LANGUAGES, default=LANGUAGES)
+    runner.add_argument("--languages", nargs="+", choices=LANGUAGES + GENERAL_FOLDERS, default=LANGUAGES + GENERAL_FOLDERS)
     runner.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     runner.add_argument("--max-shards", dest="maxShards", type=int, default=0, help="0 = all pending shards")
     runner.add_argument("--limit-rows", dest="limitRows", type=int, default=0, help="stop each shard after this many input rows (for tests)")

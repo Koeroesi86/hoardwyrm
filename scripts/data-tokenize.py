@@ -16,6 +16,7 @@ gets its own language tag. Shorter training sequences (4k, 32k) are cut from the
 
     python scripts/data-tokenize.py run --languages go --workers 3
     python scripts/data-tokenize.py report
+    HOARDWYRM_BUILD=v2 python scripts/data-tokenize.py run      # data/v2/packed -> data/v2/shards
 """
 
 import argparse
@@ -34,10 +35,11 @@ from tokenizers import Tokenizer
 
 from hoardwyrm.loader import SIGNALS, qualityMarks
 from packing import TEST
+from paths import BUILD
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "data" / "packed"
-OUT = ROOT / "data" / "shards"
+SRC = BUILD / "packed"
+OUT = BUILD / "shards"
 TOKENIZER = ROOT / "tokenizer" / "tokenizer.json"
 WINDOW = 131_072
 FIM_RATE = 0.5
@@ -47,6 +49,7 @@ SEED = 0
 SPECIAL_OPENING = re.compile(r"<\|(?=[\w:]+\|>)")
 TRAIN = "train"
 DOCS_REPO_PREFIX = "docs:"  # repository names written by scripts/data-docs.py
+NO_FIM_PREFIXES = ("synth:", "commit:")  # question-and-answer and diff documents; a FIM split would scramble them
 
 _tokenizer: Tokenizer | None = None
 
@@ -109,6 +112,10 @@ def fimPlanFix(plan: list) -> list:
     return plan
 
 
+def allowsFim(row: dict) -> bool:
+    return row["split"] == TRAIN and not row["repo"].startswith(NO_FIM_PREFIXES)
+
+
 def tokenizeShard(pack: Path) -> dict[str, int]:
     initSpecials()
     tokenizer = loadTokenizer()
@@ -118,7 +125,7 @@ def tokenizeShard(pack: Path) -> dict[str, int]:
     segments: list[str] = []
     plans = [
         [
-            planFile(path, content, row["split"] == TRAIN, random.Random(zlib.crc32(row["repo"].encode()) ^ SEED ^ number), segments, counter)
+            planFile(path, content, allowsFim(row), random.Random(zlib.crc32(row["repo"].encode()) ^ SEED ^ number), segments, counter)
             for number, (path, content) in enumerate(zip(row["paths"], row["contents"]))
         ]
         for row in rows

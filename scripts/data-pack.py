@@ -9,6 +9,7 @@ Files of one repository sit in several shards, so the stage first spreads rows i
 
     python scripts/data-pack.py run --languages go rust --workers 4
     python scripts/data-pack.py report
+    HOARDWYRM_BUILD=v2 python scripts/data-pack.py run          # data/v2/deduped -> data/v2/packed
 """
 
 import argparse
@@ -23,10 +24,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from packing import SOURCE, TEST, orderRepo
+from paths import BUILD
 
-ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "data" / "deduped"
-OUT = ROOT / "data" / "packed"
+SRC = BUILD / "deduped"
+OUT = BUILD / "packed"
 BUCKET_BYTES = 300_000_000  # text bytes per bucket, so one bucket fits in memory with room to spare
 MAX_REPO_BYTES = 2_000_000  # files past this are dropped from the end of the order; about 4x the 128k-token window
 READ_COLUMNS = ["repo", "path", "content", "split", "stars"]
@@ -149,7 +150,7 @@ def report(args: argparse.Namespace) -> None:
     (OUT / "manifest.json").write_text(json.dumps(stats, indent=2))
     print(f"{'language':<12}{'repos':>10}{'files':>12}{'tests':>10}{'linked':>10}{'cut repos':>11}")
     for language, entry in stats.items():
-        print(f"{language:<12}{entry['repos']:>10}{entry['files']:>12}{entry['testFiles']:>10}{entry['linkedFiles']:>10}{entry.get('truncatedRepos', 0):>11}")
+        print(f"{language:<12}{entry['repos']:>10}{entry['files']:>12}{entry.get('testFiles', 0):>10}{entry.get('linkedFiles', 0):>10}{entry.get('truncatedRepos', 0):>11}")
 
 
 def main() -> None:

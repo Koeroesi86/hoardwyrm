@@ -195,3 +195,17 @@ so no training data contains them. The effect on the model is untested.
 | `ossf/secure-sw-dev-fundamentals` | CC BY 4.0 (`LICENSE.txt`) | `docs/lfd121.md`; tagged with one of the four languages | 1 file, 802,340 characters |
 
 Images, some under other licenses (including non-commercial), are not taken. Not imported into the data yet.
+
+## Added: commit changes, CommitPackFT (2026-12-10)
+
+| item | value |
+|---|---|
+| source | `bigcode/commitpackft` on Hugging Face (not gated; dataset card license MIT) |
+| version | revision `fc56fe33c030c6daa414c2b112c932b8eed085e6` |
+| license filter | each record's `license` field must be in `ALLOWED_LICENSES`; the data also holds copyleft and unknown licenses, which are dropped |
+| other filters | evaluation and benchmark repositories, benchmark text, changes over 20,000 characters, empty changes, content filters; secrets and personal data redacted |
+| opt-outs | none applied by us; how the dataset handles removal requests was not checked |
+| redistribution | not settled; leave it out of a release until checked |
+| kept | 55,895 commits (`data/commits-raw/manifest.json` has the counts) |
+
+It is used for the next build only (`docs/data-next.md`).

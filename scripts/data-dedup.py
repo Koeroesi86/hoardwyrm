@@ -18,7 +18,7 @@ Near-duplicates are not removed: the Stack is already near-deduplicated. Check a
 
 Input: data/filtered/<language>/*.parquet. Output: data/deduped/<language>/<shard>.parquet (same schema) plus <shard>.stats.json and
 data/deduped/manifest.json. Resumable per shard (an existing output is skipped; delete data/deduped to redo after changing the input).
-Writes only under data/.
+HOARDWYRM_BUILD=<name> writes to data/<name>/deduped instead (scripts/paths.py). Writes only under data/.
 """
 
 import argparse
@@ -36,10 +36,11 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from filters import BENCHMARK_REPOS, NON_CODE_HEAD_CHARS, NON_CODE_RULES, nonCodeReason
+from paths import BUILD
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "data" / "filtered"
-OUT = ROOT / "data" / "deduped"
+OUT = BUILD / "deduped"
 KEY_COLUMNS = ["contentHash", "split", "repo", "path", "content"]
 BLOCK_REASONS = ["", "benchmark-repo", *NON_CODE_RULES]  # a row's block code indexes this list; 0 means not blocked
 LANGUAGES = ["typescript", "python", "rust", "go"]

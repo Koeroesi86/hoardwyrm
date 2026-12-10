@@ -4,7 +4,7 @@
     python3 -I scripts/data-docs.py fetch         # shallow, sparse clones into data/docs-raw/ (needs git and the network)
     python3 -I scripts/data-docs.py check         # apply every filter and print counts, write no data (standard library only)
     python3 -I scripts/data-docs.py attribution   # rewrite docs/attribution.md from the fetched commits
-    python  -I scripts/data-docs.py import        # write data/filtered/<language>/docs.parquet (needs pyarrow)
+    python  -I scripts/data-docs.py import        # data/filtered (and frameworks) docs.parquet (needs pyarrow)
 
 Run `import` before the dedup stage, which then treats these files like the Stack's. Each file passes the license set
 DOC_LICENSES (scripts/filters.py), the content filters, the benchmark leakage check and redaction. The line-length and
@@ -34,6 +34,7 @@ from filters import DOC_LICENSES, BenchmarkIndex, contentDropReason, contentHash
 ROOT = SCRIPTS.parent
 RAW = ROOT / "data" / "docs-raw"
 OUT = ROOT / "data" / "filtered"
+FRAMEWORKS_OUT = ROOT / "data" / "frameworks" / "deduped"  # packed as its own build: HOARDWYRM_BUILD=frameworks
 BENCHMARKS = ROOT / "data" / "benchmarks" / "items.jsonl"
 ATTRIBUTION = ROOT / "docs" / "attribution.md"
 # packing keeps at most 2 MB per repository, so a large source is split into several pseudo-repositories
@@ -64,6 +65,7 @@ class Source:
     branch: str = ""  # empty: the default branch
     accepts: Callable[[str], bool] = lambda content: True  # per-file license wording check
     sparse: bool = True  # False: check out the whole repository
+    specialistOnly: bool = False  # kept out of the base data; goes to data/frameworks for the language specialists
 
 
 SOURCES = [
@@ -122,11 +124,11 @@ SOURCES = [
     Source("clean-code-typescript", "typescript", "labs42io/clean-code-typescript", ("MIT",), "Labs42 and contributors", (), ("README.md",), ("LICENSE",)),
     Source("clean-code-python", "python", "zedr/clean-code-python", ("MIT",), "Ryan McDermott, adapted by Rigel Di Scala (zedr)", (), ("README.md",), ("LICENSE",)),
     # frameworks and runtimes
-    Source("react-docs", "typescript", "reactjs/react.dev", ("CC-BY-4.0",), "Meta and React documentation contributors", ("src/content",), ("src/content/learn/**/*.md", "src/content/reference/**/*.md"), ("LICENSE-DOCS.md",)),
-    Source("vue-docs", "typescript", "vuejs/docs", ("CC-BY-4.0",), "Yuxi (Evan) You and Vue documentation contributors", ("src",), tuple(f"src/{folder}/**/*.md" for folder in ("guide", "api", "tutorial", "style-guide")), ("LICENSE",)),
-    Source("node-docs", "typescript", "nodejs/node", ("MIT",), "Node.js contributors", ("doc/api",), ("doc/api/*.md",), ("LICENSE",)),
-    Source("deno-docs", "typescript", "denoland/docs", ("MIT",), "the Deno authors", ("runtime", "examples"), tuple(f"{folder}/**/*.{suffix}" for folder in ("runtime", "examples") for suffix in ("md", "mdx")), ("LICENSE",)),
-    Source("django-docs", "python", "django/django", ("BSD-3-Clause",), "Django Software Foundation and contributors", ("docs",), tuple(f"docs/{folder}/**/*.txt" for folder in ("intro", "topics", "howto", "ref", "faq")), ("LICENSE",)),
+    Source("react-docs", "typescript", "reactjs/react.dev", ("CC-BY-4.0",), "Meta and React documentation contributors", ("src/content",), ("src/content/learn/**/*.md", "src/content/reference/**/*.md"), ("LICENSE-DOCS.md",), specialistOnly=True),
+    Source("vue-docs", "typescript", "vuejs/docs", ("CC-BY-4.0",), "Yuxi (Evan) You and Vue documentation contributors", ("src",), tuple(f"src/{folder}/**/*.md" for folder in ("guide", "api", "tutorial", "style-guide")), ("LICENSE",), specialistOnly=True),
+    Source("node-docs", "typescript", "nodejs/node", ("MIT",), "Node.js contributors", ("doc/api",), ("doc/api/*.md",), ("LICENSE",), specialistOnly=True),
+    Source("deno-docs", "typescript", "denoland/docs", ("MIT",), "the Deno authors", ("runtime", "examples"), tuple(f"{folder}/**/*.{suffix}" for folder in ("runtime", "examples") for suffix in ("md", "mdx")), ("LICENSE",), specialistOnly=True),
+    Source("django-docs", "python", "django/django", ("BSD-3-Clause",), "Django Software Foundation and contributors", ("docs",), tuple(f"docs/{folder}/**/*.txt" for folder in ("intro", "topics", "howto", "ref", "faq")), ("LICENSE",), specialistOnly=True),
     # operations, command line and databases
     Source(
         "kubernetes-docs", GENERAL, "kubernetes/website", ("CC-BY-4.0",), "The Kubernetes Authors",
@@ -294,17 +296,32 @@ def check(args: argparse.Namespace) -> None:
     printManifest(buildRows()[1])
 
 
-def importRows(args: argparse.Namespace) -> None:
+def repoOf(row: dict) -> str:
+    return row["repo"].removeprefix("docs:").split("#")[0]
+
+
+def writeLanguages(folder: Path, rows: list[dict]) -> None:
+    """<folder>/<language>/docs.parquet for every language that has rows."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    rows, manifest = buildRows()
-    for language in LANGUAGES:
-        target = OUT / language / "docs.parquet"
+    for language in sorted({row["language"] for row in rows}):
+        target = folder / language / "docs.parquet"
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(target.name + ".tmp")
         pq.write_table(pa.Table.from_pylist([row for row in rows if row["language"] == language]), temporary, compression="zstd")
         temporary.rename(target)
+
+
+def importRows(args: argparse.Namespace) -> None:
+    rows, manifest = buildRows()
+    specialist = {source.repo for source in SOURCES if source.specialistOnly}
+    outputs = {
+        OUT: [row for row in rows if repoOf(row) not in specialist],
+        FRAMEWORKS_OUT: [row for row in rows if repoOf(row) in specialist],
+    }
+    for folder, selected in outputs.items():
+        writeLanguages(folder, selected)
     (RAW / "manifest.json").write_text(json.dumps(manifest, indent=1))
     printManifest(manifest)
 

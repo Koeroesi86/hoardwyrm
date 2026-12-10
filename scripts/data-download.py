@@ -31,6 +31,8 @@ from huggingface_hub import HfApi, get_token
 REPO = "bigcode/the-stack-dedup"
 # language name used by the project -> folder in the dataset; add a language by adding an entry
 STACK_FOLDERS = {"typescript": "typescript", "python": "python", "rust": "rust", "go": "go"}
+# file types every project has; data-filter.py spreads them over the languages (GENERAL_FOLDERS)
+STACK_FOLDERS |= {name: name for name in ("markdown", "shell", "sql", "yaml", "dockerfile")}
 DEFAULT_LIMIT_MB_PER_S = 2.0
 CHUNK_BYTES = 1 << 20
 MAX_REDIRECTS = 8

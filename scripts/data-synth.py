@@ -11,25 +11,30 @@ compile-error reads data/deduped: a bracket or colon is removed, and the documen
 languages in CHECKERS (Python: compile() parses the file without running it).
 find-definition reads data/packed: the files of one repository, then a question about where a name used in one file is defined.
 
-Only train rows are used, so the eval repositories stay unseen. Output: data/synth/<task>/<language>.parquet. No pipeline stage
-reads data/synth yet. The same input gives the same output. A task is added to TASKS, a language to LANGUAGES.
+Only train rows of source code are used, so the eval repositories stay unseen. Output: data/filtered/<language>/synth-<task>.parquet,
+which the next dedup run picks up. The same input gives the same output. A task is added to TASKS, a language to LANGUAGES.
 """
 
 import argparse
 import hashlib
 import random
 import re
+import sys
 import warnings
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script folder off the path
+
+from filters import contentHash  # noqa: E402
+from paths import BUILD, DATA  # noqa: E402
+
 BUG_CHARS = (200, 4000)  # file size that is small enough to hold one findable bug
 LOOKUP_CHARS = (16_000, 300_000)  # roughly 5k to 100k tokens (estimate)
 TRAIN = "train"
+DERIVED_PREFIXES = ("docs:", "synth:", "commit:")  # not source code from a repository
 
 
 @dataclass(frozen=True)
@@ -63,7 +68,7 @@ def candidates(lines: list[str], language: Language) -> list[tuple[int, str, str
 
 
 def synthDoc(language: str, task: str, repo: str, path: str, licenses: list[str], content: str) -> dict:
-    digest = hashlib.sha1(content.encode()).hexdigest()
+    digest = contentHash(content)
     return {
         "hexsha": digest, "language": language, "repo": f"synth:{task}:{repo}", "path": path, "licenses": licenses, "stars": 0,
         "size": len(content.encode()), "split": TRAIN, "contentHash": digest, "content": content,
@@ -155,9 +160,10 @@ def findDefinition(row: dict, name: str) -> dict | None:
     if row["split"] != TRAIN or len(files) < 2 or not LOOKUP_CHARS[0] <= sum(map(len, row["contents"])) <= LOOKUP_CHARS[1]:
         return None
     language = LANGUAGES[name]
-    unique = [(symbol, places[0]) for symbol, places in definitions(files, language).items() if len(places) == 1 and len(symbol) >= MIN_NAME and definedOnce(symbol, files)]
+    unique = [(symbol, places[0]) for symbol, places in definitions(files, language).items() if len(places) == 1 and len(symbol) >= MIN_NAME]
     seeded(row["repo"]).shuffle(unique)
-    asked = ((symbol, place, usedElsewhere(symbol, place[0], files)) for symbol, place in unique)
+    # definedOnce scans the whole repository, so it runs only until one name qualifies
+    asked = ((symbol, place, usedElsewhere(symbol, place[0], files)) for symbol, place in unique if definedOnce(symbol, files))
     chosen = next((item for item in asked if item[2]), None)
     if not chosen:
         return None
@@ -184,7 +190,7 @@ TASKS = {
 
 
 def generate(rows: Iterable[dict], task: Task, language: str, limit: int) -> list[dict]:
-    built = (task.build(row, language) for row in rows)
+    built = (task.build(row, language) for row in rows if not row["repo"].startswith(DERIVED_PREFIXES))
     return list(islice((doc for doc in built if doc), limit))
 
 
@@ -201,11 +207,11 @@ def runLanguage(taskName: str, language: str, limit: int, out: Path) -> None:
     import pyarrow.parquet as pq
 
     task = TASKS[taskName]
-    shards = sorted((DATA / task.stage / language).glob("*.parquet"))
+    shards = sorted((BUILD / task.stage / language).glob("*.parquet"))
     if not shards:
-        raise SystemExit(f"no shards in {DATA / task.stage / language}")
+        raise SystemExit(f"no shards in {BUILD / task.stage / language}")
     docs = generate(readRows(shards, task.columns), task, language, limit)
-    target = out / taskName / f"{language}.parquet"
+    target = out / language / f"synth-{taskName}.parquet"
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
     pq.write_table(pa.Table.from_pylist(docs), temporary, compression="zstd")
@@ -228,7 +234,7 @@ def main() -> None:
     command.add_argument("--task", choices=sorted(TASKS), required=True)
     command.add_argument("--languages", nargs="+", choices=sorted(LANGUAGES), help="default: every language the task supports")
     command.add_argument("--limit", type=int, default=1000, help="documents per language")
-    command.add_argument("--out", type=Path, default=DATA / "synth")
+    command.add_argument("--out", type=Path, default=DATA / "filtered")
     command.set_defaults(handler=run)
     args = parser.parse_args()
     args.handler(args)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs TRAIN_COMMAND only while the laptop is idle and stops it (SIGTERM, so it can checkpoint) when it is in use.
+# Runs TRAIN_COMMAND while the laptop is idle and stops it (SIGTERM, so it can checkpoint) when it is in use.
+# With GPU_CLOCK_LIMIT_ACTIVE set it also trains while the screen is on, at that lower clock, until another program uses the GPU.
 # usage: idle-runner.sh            run the watcher in the foreground (what the systemd unit does)
 #        idle-runner.sh status     show what the watcher would decide now
 # Settings come from the environment or `.env` in the project root; see `.env.example`.
@@ -22,7 +23,10 @@ idleCommand="$(setting IDLE_COMMAND '')"
 idleMinSeconds="$(setting IDLE_MIN_SECONDS 300)"
 stopTimeout="$(setting STOP_TIMEOUT 180)"
 requireAc="$(setting REQUIRE_AC 1)"
+activeClock="$(setting GPU_CLOCK_LIMIT_ACTIVE '')"
 pollSeconds=10
+# someone is at the machine: give the GPU up sooner
+lowPollSeconds=3
 gpuPower="$root/scripts/gpu-power.sh"
 drmRoot="${DRM_ROOT:-/sys/class/drm}"
 # processes that always hold the GPU for the desktop: not a reason to stay out of the way
@@ -58,30 +62,79 @@ screenIdle() {
   esac
 }
 
+computeProcesses() {
+  nvidia-smi --query-compute-apps=pid,name --format=csv,noheader 2>/dev/null
+}
+
+# compute and graphics processes (games, 3D apps) as "pid, name"
+allProcesses() {
+  nvidia-smi pmon -c 1 2>/dev/null | awk '$2 ~ /^[0-9]+$/ { print $2 ", " $NF }'
+}
+
 # another program is using the GPU (a game, video encoding, a model server): not our trainer, not the desktop
+# at low pace someone may start a game, so graphics processes count too
 gpuBusyElsewhere() {
-  nvidia-smi --query-compute-apps=pid,name --format=csv,noheader 2>/dev/null \
+  { computeProcesses; [ "$1" != low ] || allProcesses; } \
     | grep -v -E "$ignoredGpuProcesses" \
     | awk -F', ' -v own="${trainPid:-0}" '$1 != own { found = 1 } END { exit !found }'
 }
 
-machineFree() {
-  onAcPower && screenIdle && ! gpuBusyElsewhere
+# full = screen idle, low = screen in use
+screenPace() {
+  screenIdle && echo full || echo low
+}
+
+# prints the pace to train at (full or low), fails when training must not run
+wantedPace() {
+  local wanted
+  onAcPower || return 1
+  wanted="$(screenPace)"
+  [ "$wanted" = full ] || [ -n "$activeClock" ] || return 1
+  ! gpuBusyElsewhere "$wanted" || return 1
+  echo "$wanted"
 }
 
 reason() {
+  local wanted
   onAcPower || { echo "on battery"; return; }
-  screenIdle || { echo "in use (IDLE_MODE=$idleMode)"; return; }
-  gpuBusyElsewhere && { echo "another program uses the GPU"; return; }
-  echo "free"
+  wanted="$(screenPace)"
+  [ "$wanted" = full ] || [ -n "$activeClock" ] || { echo "in use (IDLE_MODE=$idleMode)"; return; }
+  gpuBusyElsewhere "$wanted" && { echo "another program uses the GPU"; return; }
+  [ "$wanted" = full ] && echo "free" || echo "in use, GPU free: low pace ($activeClock MHz)"
+}
+
+# the low cap is a promise to whoever is at the machine, so its failure is reported to the caller
+capLow() {
+  GPU_CLOCK_LIMIT="$activeClock" "$gpuPower" on
+}
+
+capFull() {
+  # drop a low cap first: `on` with no GPU_CLOCK_LIMIT would leave it in place
+  "$gpuPower" off || true
+  "$gpuPower" on || log "GPU cap not applied (see message above), training anyway"
+}
+
+applyCap() {
+  case "$1" in
+    full) capFull ;;
+    low) capLow ;;
+  esac
 }
 
 startTraining() {
-  log "idle for ${idleMinSeconds}s: starting training"
-  "$gpuPower" on || log "GPU cap not applied (see message above), training anyway"
+  log "free for ${idleMinSeconds}s: starting training at $1 pace"
+  applyCap "$1" || { log "low GPU cap not applied (see message above): not training"; idleSince=; return; }
   # own session, so SIGTERM reaches the trainer and everything it spawned
   (cd "$root" && exec setsid bash -c "$trainCommand") &
   trainPid=$!
+  trainPace="$1"
+}
+
+# the clock cap changes under the running trainer, no restart needed
+changePace() {
+  log "switching to $1 pace"
+  applyCap "$1" || { log "low GPU cap not applied (see message above)"; stopTraining; return; }
+  trainPace="$1"
 }
 
 stopTraining() {
@@ -104,7 +157,7 @@ cleanup() {
 }
 
 if [ "${1:-}" = status ]; then
-  echo "state: $(reason) (mode $idleMode, AC required: $requireAc, train command: ${trainCommand:-unset})"
+  echo "state: $(reason) (mode $idleMode, low clock: ${activeClock:-off}, AC required: $requireAc, train command: ${trainCommand:-unset})"
   exit 0
 fi
 
@@ -113,6 +166,7 @@ command -v nvidia-smi >/dev/null || { echo "nvidia-smi not found" >&2; exit 1; }
 trap cleanup TERM INT
 
 trainPid=
+trainPace=
 idleSince=
 while true; do
   if [ -n "$trainPid" ] && ! kill -0 "$trainPid" 2>/dev/null; then
@@ -124,13 +178,15 @@ while true; do
     log "trainer exited with code $code: waiting for the next idle period"
     idleSince=
   fi
-  if machineFree; then
+  if pace="$(wantedPace)"; then
     [ -n "$idleSince" ] || idleSince=$SECONDS
   else
     idleSince=
     [ -z "$trainPid" ] || stopTraining
   fi
-  [ -n "$trainPid" ] || [ -z "$idleSince" ] || [ $((SECONDS - idleSince)) -lt "$idleMinSeconds" ] || startTraining
-  sleep "$pollSeconds" &
+  [ -z "$trainPid" ] || [ "$pace" = "$trainPace" ] || changePace "$pace"
+  [ -n "$trainPid" ] || [ -z "$idleSince" ] || [ $((SECONDS - idleSince)) -lt "$idleMinSeconds" ] || startTraining "$pace"
+  [ -n "$trainPid" ] && [ "$trainPace" = low ] && interval=$lowPollSeconds || interval=$pollSeconds
+  sleep "$interval" &
   wait $!
 done

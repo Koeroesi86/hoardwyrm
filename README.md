@@ -23,7 +23,7 @@ throttle under multi-day load, so every run must checkpoint and resume.
    parameter, smaller vocab, lower latency.
 3. Everything trainable and runnable on 8GB VRAM.
 
-Non-goals: competing with large general models, chat/instruction tuning (later, if at all).
+Non-goals: competing with large general models, chat/instruction tuning before the base model is evaluated (possible path: "Agent capabilities path" in `docs/plan.md`).
 
 ## Architecture (candidate, to be validated by the probe)
 

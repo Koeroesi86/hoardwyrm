@@ -38,8 +38,16 @@ onAcPower() {
   [ "$requireAc" != 1 ] || grep -qx 1 /sys/class/power_supply/A*/online 2>/dev/null
 }
 
+# a monitor switched off with its own button still looks lit to the system, so ask it over DDC/CI
+# (VCP feature D6: 01 is on, 02 to 05 are standby or off); without ddcutil or an answer it counts as on
+monitorOff() {
+  command -v ddcutil >/dev/null || return 1
+  timeout 10 ddcutil --edid "$(od -An -tx1 -v -N128 "$1/edid" 2>/dev/null | tr -d ' \n')" --brief --syslog never getvcp d6 2>/dev/null \
+    | grep -q -E 'x0[2-5]$'
+}
+
 displayLit() {
-  grep -qx enabled "$1/enabled" 2>/dev/null && grep -qx On "$1/dpms" 2>/dev/null
+  grep -qx enabled "$1/enabled" 2>/dev/null && grep -qx On "$1/dpms" 2>/dev/null && ! monitorOff "$1"
 }
 
 # every display is powered down; with no display state to read, assume someone is there

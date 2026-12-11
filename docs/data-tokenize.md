@@ -24,3 +24,9 @@ Command: `scripts/data-tokenize.py run --workers 1`, then `report`. Input `data/
 
 - The core schedule (3B tokens) with equal language weights takes 0.75B tokens per language, about 38% of the Rust train tokens and 5% of the Python ones.
 - Extra sources and a quality filter are still open (`docs/data-sources.md`); adding them means re-running filter, dedup, pack and tokenize.
+
+## Memory (2026-12-11)
+
+The v2 build ran out of memory with the default 3 workers: a worker encoded a whole pack at once and peaked at 15.5 GiB on the
+largest v2 Go pack. It now encodes 256 repositories at a time and peaks at 1.6 GiB on the same pack, with byte-identical output
+(37 s against 35 s, one worker with all threads).

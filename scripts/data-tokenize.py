@@ -46,6 +46,7 @@ FIM_RATE = 0.5
 FIM_LINE_SHARE = 0.5  # share of FIM splits made on line boundaries
 FIM_MIN_CHARS = 20
 SEED = 0
+BATCH_REPOS = 256  # repositories encoded at once; the encoder's output for a whole pack does not fit in memory
 SPECIAL_OPENING = re.compile(r"<\|(?=[\w:]+\|>)")
 TRAIN = "train"
 DOCS_REPO_PREFIX = "docs:"  # repository names written by scripts/data-docs.py
@@ -116,12 +117,11 @@ def allowsFim(row: dict) -> bool:
     return row["split"] == TRAIN and not row["repo"].startswith(NO_FIM_PREFIXES)
 
 
-def tokenizeShard(pack: Path) -> dict[str, int]:
-    initSpecials()
-    tokenizer = loadTokenizer()
-    table = pq.read_table(pack)
-    rows = table.to_pylist()
-    counter: Counter[str] = Counter()
+Outputs = dict[str, tuple[list[np.ndarray], list[int], list[bool], list[tuple]]]  # per split: tokens, lengths, docs flags, signals
+
+
+def tokenizeRows(rows: list[dict], outputs: Outputs, counter: Counter[str]) -> None:
+    """Tokenize some repositories and append their documents to the outputs of their split."""
     segments: list[str] = []
     plans = [
         [
@@ -130,8 +130,7 @@ def tokenizeShard(pack: Path) -> dict[str, int]:
         ]
         for row in rows
     ]
-    encoded = [encoding.ids for encoding in tokenizer.encode_batch(segments, add_special_tokens=False)]
-    outputs: dict[str, tuple[list[np.ndarray], list[int], list[bool], list[tuple]]] = {"train": ([], [], [], []), "eval": ([], [], [], [])}
+    encoded = [encoding.ids for encoding in loadTokenizer().encode_batch(segments, add_special_tokens=False)]
     for row, repoPlans in zip(rows, plans):
         chunks, offsets, docs, signals = outputs[row["split"]]
         repoSignals = (row["stars"], TEST in row["kinds"], row["linked"])
@@ -140,6 +139,14 @@ def tokenizeShard(pack: Path) -> dict[str, int]:
             offsets.append(len(document))
             docs.append(row["repo"].startswith(DOCS_REPO_PREFIX))
             signals.append(repoSignals)
+
+
+def tokenizeShard(pack: Path) -> dict[str, int]:
+    initSpecials()
+    counter: Counter[str] = Counter()
+    outputs: Outputs = {"train": ([], [], [], []), "eval": ([], [], [], [])}
+    for batch in pq.ParquetFile(pack).iter_batches(batch_size=BATCH_REPOS):
+        tokenizeRows(batch.to_pylist(), outputs, counter)
     stats = {split: writeSplit(pack, split, *outputs[split]) for split in outputs}
     counter["docsTokens"] = sum(length for _, lengths, docs, _ in outputs.values() for length, isDoc in zip(lengths, docs) if isDoc)
     return {**counter, **{f"{split}Tokens": value["tokens"] for split, value in stats.items()}, **{f"{split}Docs": value["docs"] for split, value in stats.items()}}

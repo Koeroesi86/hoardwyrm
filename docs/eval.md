@@ -236,3 +236,41 @@ Fixed in `scripts/hoardwyrm/sandbox.py`; a failing assertion now fails in Rust, 
 
 Conclusion: next-token loss, line completion and use of nearby context all improved clearly; the model still cannot solve
 benchmark tasks, and the extra gain from repository files is unchanged.
+
+## Reasoning probes: `scripts/eval-reasoning.py`
+
+Two probes, each one forward pass per score. **Output prediction**: a small generated Python function and `assert f(7) ==`;
+the model writes the value. The control hides the function body. **Bug spotting**: a line of an eval repository and a copy
+with one operator swapped; the model picks the more likely one (guessing: 50%). The control drops the file before the line.
+pass@N is separate: `scripts/eval-pass.py run --samples N` (not run yet).
+
+### Core run at step 44,699 (2026-12-11)
+
+```
+python scripts/eval-reasoning.py --checkpoint results/reasoning-ckpt/step-00044699.pt --device cpu --tasks 50 --seq-len 512
+```
+
+`l-core`, 50 tasks per row, CPU build of PyTorch 2.15 (a hard link of `checkpoints/l-core/step-00044699.pt`). Results:
+`results/reasoning-20261211-155718.json`. The default `--seq-len` is 1024, so compare only with runs at 512.
+
+| output prediction | exact | exact, body hidden | loss | loss, body hidden |
+|---|---:|---:|---:|---:|
+| copy | 50% | 74% | 0.61 | 0.60 |
+| add | 0% | 0% | 1.68 | 1.85 |
+| chain | 0% | 2% | 1.69 | 1.78 |
+| branch | 0% | 0% | 1.51 | 1.72 |
+| loop | 0% | 0% | 1.56 | 1.69 |
+| index | 0% | 0% | 1.22 | 2.13 |
+
+| bug spotting | with file | line only |
+|---|---:|---:|
+| go | 92% | 92% |
+| python | 74% | 72% |
+| rust | 86% | 74% |
+| typescript | 90% | 86% |
+
+Conclusion: the model does not compute results. With the body hidden it copies the argument more often (74%) than when it
+can read `return x` (50%), so the "copy" row is a habit of asserts, not reading. The lower loss with the body visible in the
+other rows, most for `index` (the answer is written in the body), shows it takes something from the code, but not enough to
+get an answer right. Bug spotting is well above chance but almost the same without the file, so it mostly knows which
+operator is usual. Rust is the one gap (12 points, 6 of 50 tasks), too few tasks to rely on.

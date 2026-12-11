@@ -137,7 +137,7 @@ Quality without more size (added later; same caveat, none measured):
 - **Self-training with verification**: after the first model exists, generate solutions, keep only those that compile and pass tests, and retrain on them. Labels are verified and the data is the project's own output, so licensing is simple.
 - **Depth versus width**: small models often do better deeper and thinner at the same parameter count. Probe a sweep of layers and hidden size under the 8GB limit.
 - **Stability tweaks**: QK-norm, z-loss on output logits, tied embeddings. Near-zero cost; help stable training at higher learning rates.
-- **Layer reuse (looping)**: run some layers twice for more compute without more parameters. Costs time and activation memory, so treat it as an experiment against the memory limit.
+- **Layer reuse (looping)**: run some layers twice for more compute without more parameters. Costs time and activation memory, so treat it as an experiment against the memory limit. Details under "Looping".
 
 Order: eval harness first (it gates everything), then proxy runs for data mixture and FIM rates. Quality scoring and dependency-ordered packing are pipeline work that can start now. Architecture changes come after, since each needs a memory probe.
 
@@ -308,6 +308,38 @@ Constraints:
 - Running dataset code needs the sandbox (`scripts/hoardwyrm/sandbox.py`) and a safety review before running at scale.
 - The tracer is per-language config. Start with Python and add others only if step 5 shows a gain.
 - Probe memory before any tuning run.
+
+## Looping (after the eval harness; not committed)
+
+Judgement, not measured. Two separate things; neither is built.
+
+### Retry loop around the model (first, no architecture change)
+
+Generate, run the tests, keep an attempt that passes, otherwise try again. Extends "Agent harness for a small model".
+
+1. **Sample and verify.** Measure pass@N against pass@1 (`scripts/eval-pass.py run --samples N`). This is the gain without any
+   training.
+2. **Feed the error back.** Put the failing code and the error in the context and ask for a fix. A base model has not
+   learned this, so it needs the debugging traces of "Reasoning" step 4.
+3. **Stop rules.** Cap the attempts and the time, and drop repeats of an attempt already tried.
+
+Generated code only runs in the sandbox (`scripts/hoardwyrm/sandbox.py`).
+
+### Layer looping inside the model (experiment)
+
+Run some middle layers more than once: more compute per token, no new parameters. For example layers 5-8 twice, so 16
+layer passes from 12 layers.
+
+1. **Config, not a new code path**: the layers to repeat and the count, off by default. `Model` and the KV-cache decoder
+   (`scripts/hoardwyrm/decode.py`) must agree, with a separate cache for each pass.
+2. **Tiny proxy runs**: looped against plain at equal training compute, not equal steps, and against a plain model with
+   more layers. Compare held-out loss and `scripts/eval-reasoning.py`.
+3. **Probe** memory and throughput at 4k and 128k before adopting. Start by repeating window layers only; global layers
+   cost the most time.
+4. Run `tests/resume-check.py` after the change.
+
+Adopt only if the looped model wins at equal compute, and only for a new training run: the current core was not trained
+with loops.
 
 ## Understanding and review (not committed)
 

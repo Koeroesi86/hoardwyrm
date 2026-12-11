@@ -281,6 +281,34 @@ Methods:
 
 Priority: execution-verified synthetic data and the long-context synthetic tasks first (they reuse packed repositories and local test runners), then the repeated-epoch proxy test.
 
+## Reasoning (after the core run and the eval harness; not committed)
+
+Judgement, not measured. The goal is narrow: trace code, find a bug and fix it, in short steps. General multi-step
+reasoning is not expected at 98M-169M parameters. It does not change the running core pretraining.
+
+Order:
+1. **Reasoning eval first.** Predict a function's output for a given input, point at the buggy line, and pass@1 against
+   pass@10 on the same tasks. Build it from held-out repositories and run it in the sandbox, so every answer is exact.
+   Measure the untuned core as the baseline.
+2. **Sample and verify.** Generate N candidates and keep one that passes the tests (see "Agent harness for a small
+   model"). No training needed. The pass@10 number shows how much this can gain.
+3. **Execution traces from a real tracer.** Run small functions under a tracer (Python `sys.settrace` first) and write
+   line, changed variables and result as text. The reasoning steps are true by construction, need no other model and
+   keep the source file's license. Extends "Execution-style data" from inputs and outputs to the steps in between.
+4. **Debugging traces.** Take the synthetic bugs (`scripts/data-synth.py`), run the failing test, and train on error,
+   trace of the failing part, then fix. Keep only samples where the fix passes.
+5. **Scratchpad format.** Put the steps between reserved tags before the answer, so they can be capped or hidden. Fine
+   tune on traces from steps 3-4, mixed with plain code. Compare with the same data without the steps; drop the
+   scratchpad if it does not help on the eval.
+6. **Verified self-training.** Sample many solutions, keep those that pass, retrain, repeat (see "Self-training with
+   verification").
+
+Constraints:
+- Traces must be short: filter by step count and truncate loops, or they fill the context with noise.
+- Running dataset code needs the sandbox (`scripts/hoardwyrm/sandbox.py`) and a safety review before running at scale.
+- The tracer is per-language config. Start with Python and add others only if step 5 shows a gain.
+- Probe memory before any tuning run.
+
 ## Understanding and review (not committed)
 
 Ways to improve code understanding ("what does this function do", "does it fit the goal") beyond more pretraining data. All are design judgements, not measurements, and a 100-170M model will stay limited at judging fit. Nothing here is adopted until the eval harness (step 5) can measure it.

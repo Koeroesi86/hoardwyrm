@@ -47,6 +47,16 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(evalPass.checkLanguage("python", argparse.Namespace(limit=None, toolchain=[])), ["bad"])
         self.assertEqual(ran[0], "p:good\nt\ncheck(f)\n")
 
+    def testSampledPassCountsATaskSolvedByAnySample(self):
+        evalPass = loadScript("eval-pass")
+        evalPass.useLanguage = lambda model, saved, language: None
+        evalPass.readTasks = lambda path: [{"id": "first"}, {"id": "third"}, {"id": "never"}]
+        passing = {"first": 0, "third": 3}
+        evalPass.solves = lambda model, tokenizer, language, task, args, sample=0: passing.get(task["id"]) == sample
+        result = evalPass.evaluate(None, {}, None, "python", argparse.Namespace(limit=None, samples=4, temperature=0.8))
+        self.assertEqual(result["solved"], ["first"])
+        self.assertEqual(result["solvedBySampling"], ["third"])
+
     def testSandboxHasNoNetworkAndOnlyTheWorkDirectoryIsWritable(self):
         command = sandboxCommand(Path("/some/dir"), "true", [])
         self.assertIn("--unshare-all", command)
@@ -402,6 +412,32 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(len(generate(model, prompt, 25, 50, lambda new: False)), 5)
         self.assertEqual(len(generate(model, prompt, 1024, 50, lambda new: len(new) == 3)), 3)
         self.assertEqual(generate(model, prompt, 1024, 6, lambda new: False), generate(model, prompt, 1024, 6, lambda new: False))
+
+
+class ReasoningEvalTest(unittest.TestCase):
+    def testOutputAnswersAreWhatTheFunctionsReturn(self):
+        module = loadScript("eval-reasoning")
+        for kind in module.KINDS:
+            for task in module.outputTasks(kind, 30):
+                scope: dict = {}
+                exec(f"def f(x):\n{task.body}", scope)  # our own templates, not model output
+                self.assertEqual(str(scope["f"](task.argument)), task.answer, f"{kind}: {task}")
+
+    def testOutputTasksAreTheSameOnEveryRun(self):
+        module = loadScript("eval-reasoning")
+        self.assertEqual(module.outputTasks("loop", 5), module.outputTasks("loop", 5))
+
+    def testBugTaskDiffersInOneOperatorOfTheLine(self):
+        module = loadScript("eval-reasoning")
+        content = "".join(f"v{n} = {n}\n" for n in range(6)) + "if v1 == v2:\n    v3 = 0\n"
+        task = module.fileBugTask("a.py", content, "python", module.random.Random(0))
+        self.assertTrue(task.right.startswith("\nif v1 == v2:\n"))
+        self.assertEqual(task.wrong, task.right.replace(" == ", " != "))
+        self.assertEqual(task.before + task.right, content)
+
+    def testAFileWithNothingToSwapGivesNoBugTask(self):
+        module = loadScript("eval-reasoning")
+        self.assertIsNone(module.fileBugTask("a.py", "x = 1\n" * 20, "python", module.random.Random(0)))
 
 
 class QualityTest(unittest.TestCase):

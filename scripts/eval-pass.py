@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Greedy pass@1 on HumanEval (Python) and its MultiPL-E translations, running the solutions in a sandbox.
+"""Greedy pass@1 (and pass@N with --samples) on HumanEval (Python) and its MultiPL-E translations, running the solutions in a sandbox.
 
   python scripts/eval-pass.py fetch                     # once: writes data/benchmarks/tasks/<language>.jsonl
   python scripts/eval-pass.py check                     # HumanEval's reference solutions must pass: tests the setup
@@ -86,7 +86,8 @@ def check(args: argparse.Namespace) -> None:
         raise SystemExit(f"failed: {' '.join(failed)}")
 
 
-def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, args: argparse.Namespace) -> bool:
+def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, args: argparse.Namespace, sample: int = 0) -> bool:
+    """Sample 0 is greedy; later ones are drawn at --temperature with the sample number as the seed."""
     prompt = [tokenizer.token_to_id(f"<|lang:{language}|>"), *tokenizer.encode(promptText(language, task), add_special_tokens=False).ids]
     if len(prompt) + args.maxNew > args.seqLen:
         return False  # counted as unsolved
@@ -96,7 +97,9 @@ def solves(model: Model, tokenizer: Tokenizer, language: str, task: dict, args: 
         text = tokenizer.decode(new)
         return new[-1] == eos or cutAtStop(text, task["stop"]) != text
 
-    new = continueIds(model, prompt, args.seqLen, args.maxNew, isDone)
+    temperature = args.temperature if sample else 0.0
+    generator = torch.Generator(model.embed.weight.device).manual_seed(sample) if sample else None
+    new = continueIds(model, prompt, args.seqLen, args.maxNew, isDone, temperature, generator)
     completion = tokenizer.decode([token for token in new if token != eos])
     return passes(language, program(task, completion), args.toolchain)
 
@@ -105,7 +108,12 @@ def evaluate(model: Model, saved: dict, tokenizer: Tokenizer, language: str, arg
     useLanguage(model, saved, language)
     tasks = readTasks(TASKS / f"{language}.jsonl")[: args.limit]
     solved = [task["id"] for task in tasks if solves(model, tokenizer, language, task, args)]
-    return {"tasks": len(tasks), "passAt1": len(solved) / len(tasks), "solved": solved}
+    result = {"tasks": len(tasks), "passAt1": len(solved) / len(tasks), "solved": solved}
+    if not args.samples:
+        return result
+    # any() stops at the first sample that passes
+    sampled = [task["id"] for task in tasks if any(solves(model, tokenizer, language, task, args, sample) for sample in range(1, args.samples + 1))]
+    return {**result, "samples": args.samples, "temperature": args.temperature, "passAtSamples": len(sampled) / len(tasks), "solvedBySampling": sampled}
 
 
 def run(args: argparse.Namespace) -> None:
@@ -119,7 +127,8 @@ def run(args: argparse.Namespace) -> None:
     tokenizer = Tokenizer.from_file(str(tokenizerFor(args.checkpoint, saved) or TOKENIZER))
     results = {language: evaluate(model, saved, tokenizer, language, args) for language in args.languages}
     for language, entry in results.items():
-        print(f"{language:<12}{entry['tasks']:>6} tasks   pass@1 {entry['passAt1']:.1%}")
+        sampled = f"   pass@{entry['samples']} {entry['passAtSamples']:.1%}" if "samples" in entry else ""
+        print(f"{language:<12}{entry['tasks']:>6} tasks   pass@1 {entry['passAt1']:.1%}{sampled}")
     output = args.output or ROOT / "results" / f"pass-{datetime.now():%Y%m%d-%H%M%S}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "languages": results}, indent=2))
@@ -140,6 +149,8 @@ def main() -> None:
     runner.add_argument("--checkpoint", type=Path, required=True)
     runner.add_argument("--seq-len", dest="seqLen", type=int, default=2048)
     runner.add_argument("--max-new", dest="maxNew", type=int, default=384)
+    runner.add_argument("--samples", type=int, default=0, help="also report pass@N: N sampled solutions per task, solved if any passes")
+    runner.add_argument("--temperature", type=float, default=0.8, help="for --samples")
     runner.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
     args.handler(args)

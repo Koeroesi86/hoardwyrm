@@ -46,7 +46,8 @@ Prepared 2026-12-10. The shards the `l-core` run reads (`data/shards`) are not t
 - The loader reads the combined specialist folder and sees the extra tokens.
 - Stack file-type routing was tested with dummy shards only. The filter's line-length rules were made for code and may drop
   much of the Markdown; check `data-filter.py report` after the first shards.
-- A full v2 build has not been run. Whether the new data improves the model is not measured.
+- The full v2 build ran on 2026-12-11: 32.3B train tokens against 27.7B before. The contamination check finds no new
+  benchmark tasks (`contamination.md`). Whether the new data improves the model is not measured.
 
 ## Share of the new data
 

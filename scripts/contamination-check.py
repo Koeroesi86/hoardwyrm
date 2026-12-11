@@ -4,6 +4,7 @@
     python scripts/contamination-check.py fetch      # once: benchmark texts to data/benchmarks/texts.jsonl
     python scripts/contamination-check.py run        # scan every deduplicated shard
     python scripts/contamination-check.py report     # totals per benchmark; writes data/contamination/report.json
+    HOARDWYRM_BUILD=v2 python scripts/contamination-check.py run     # data/v2/deduped -> data/v2/contamination
 
 It only reports: no data is changed. Resumable per shard (an existing result is skipped; delete data/contamination to redo after
 the data or the benchmark texts change). Hits are listed per file in data/contamination/<language>/<shard>.json. Writes only under data/.
@@ -20,10 +21,11 @@ from pathlib import Path
 import pyarrow.parquet as pq
 
 from benchmarks import BENCHMARK_SOURCES, NgramIndex, fetchRows, textFields
+from paths import BUILD
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "data" / "deduped"
-OUT = ROOT / "data" / "contamination"
+SRC = BUILD / "deduped"
+OUT = BUILD / "contamination"
 TEXTS = ROOT / "data" / "benchmarks" / "texts.jsonl"
 BATCH_ROWS = 1024
 LEVELS = {"any": 0.0, "fifth": 0.2, "half": 0.5}  # smallest share of a task's grams a file must hold to count at that level

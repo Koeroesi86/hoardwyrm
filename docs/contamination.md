@@ -55,3 +55,19 @@ it), or remove the files and rebuild from the dedup stage before training starts
 
 - Renamed variables, translations and paraphrases are not found.
 - Only the benchmarks in `scripts/benchmarks.py` are checked, and only the train split.
+
+## v2 build (2026-12-11)
+
+```
+HOARDWYRM_BUILD=v2 python scripts/contamination-check.py run --workers 6
+```
+
+30,540,641 train files from all 370 shards of `data/v2/deduped`; 41,898 share at least one 13-gram with a task (old build:
+25,552,288 files, 41,400). Per benchmark, the number of tasks found at 20% and at 50% is the same as in the old build.
+
+New against the old build:
+- 2 more files hold half of an MBPP task, both from the synthetic data (made from Stack files).
+- 2 Markdown READMEs about the Collatz conjecture hold 20% or more of HumanEval and HumanEval+ task 123 (47 of its 13-grams),
+  the task whose prompt already matched in the old build.
+
+The data is kept as built. The MBPP advice above applies to v2 too.

@@ -1,7 +1,7 @@
 # Documentation and fundamentals sources and attribution
 
 Written by `scripts/data-docs.py attribution`; do not edit by hand. Ship this list with any published weights.
-Changes made to the texts: mdBook includes inlined, secrets and e-mail addresses replaced, files joined and tokenized.
+Changes made to the texts: mdBook includes and GitHub docs data tags inlined, secrets and e-mail addresses replaced, files joined and tokenized.
 
 | source | language | repository | commit | licenses | copyright holder |
 |---|---|---|---|---|---|
@@ -49,5 +49,6 @@ Changes made to the texts: mdBook includes inlined, secrets and e-mail addresses
 | docker-docs | general | https://github.com/docker/docs | `ae91be2d2cd9` | Apache-2.0 | Docker, Inc. and contributors |
 | tldr-pages | general | https://github.com/tldr-pages/tldr | `5fa4c185be8b` | CC-BY-4.0 | the tldr-pages team and contributors |
 | postgresql-docs | general | https://github.com/postgres/postgres | `e4c6e04468ad` | PostgreSQL | PostgreSQL Global Development Group and the Regents of the University of California |
+| github-docs | general | https://github.com/github/docs | `e43a105eb841` | CC-BY-4.0, MIT | GitHub, Inc. and contributors |
 | openssf-python-secure-coding | python | https://github.com/ossf/python-secure-coding-guide | `f86bd28c043f` | CC-BY-4.0, MIT | OpenSSF and contributors |
 | openssf-secure-development | general | https://github.com/ossf/secure-sw-dev-fundamentals | `2f25911522f7` | CC-BY-4.0 | David A. Wheeler and the Open Source Security Foundation (OpenSSF) |

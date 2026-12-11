@@ -68,6 +68,7 @@ the commit messages.
 | [docker/docs](https://github.com/docker/docs) | Docker, Inc. and contributors | Apache-2.0 |
 | [tldr-pages/tldr](https://github.com/tldr-pages/tldr) | the tldr-pages team and contributors | CC-BY-4.0 |
 | [postgres/postgres](https://github.com/postgres/postgres) | PostgreSQL Global Development Group and the Regents of the University of California | PostgreSQL |
+| [github/docs](https://github.com/github/docs) | GitHub, Inc. and contributors | CC-BY-4.0, MIT |
 | [ossf/python-secure-coding-guide](https://github.com/ossf/python-secure-coding-guide) | OpenSSF and contributors | CC-BY-4.0, MIT |
 | [ossf/secure-sw-dev-fundamentals](https://github.com/ossf/secure-sw-dev-fundamentals) | David A. Wheeler and the Open Source Security Foundation (OpenSSF) | CC-BY-4.0 |
 
@@ -85,7 +86,7 @@ Not trained on. We use them to evaluate the model and to find and remove copies 
 
 ## Changes we make to the data
 
-Files are filtered and deduplicated, secrets and e-mail addresses are replaced, documentation includes are inlined, and the
+Files are filtered and deduplicated, secrets and e-mail addresses are replaced, documentation includes and shared snippets are inlined, and the
 results are grouped by repository and tokenized. We also derive exercises from the source code (introduced bugs and their
 fixes, compiler errors, questions about definitions); the code in them is credited as above. No author or project listed here endorses Hoardwyrm.
 

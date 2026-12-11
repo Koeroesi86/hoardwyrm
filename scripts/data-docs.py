@@ -9,7 +9,7 @@
 Run `import` before the dedup stage, which then treats these files like the Stack's. Each file passes the license set
 DOC_LICENSES (scripts/filters.py), the content filters, the benchmark leakage check and redaction. The line-length and
 alphanumeric rules are not applied, because they are tuned for code. All rows go to the train split, so the eval stays code only.
-mdBook include directives are replaced by the lines they point to. A source is added by adding an entry to SOURCES.
+mdBook include directives and GitHub docs' data tags are replaced by the text they point to. A source is added by adding an entry to SOURCES.
 A source with language GENERAL has no programming language: each of its files goes to one language, chosen by a hash of its path.
 The cloned repositories are untrusted data: nothing in them is executed, and no file outside a clone is ever read.
 """
@@ -43,6 +43,8 @@ OPEN_PUBLICATION = re.compile(r"open\s+publication\s+license", re.IGNORECASE)
 PUBLIC_DOMAIN = re.compile(r"public\s+domain|\bCC0\b", re.IGNORECASE)
 INCLUDE = re.compile(r"\{\{#(?:rustdoc_include|include|playground)\s+([^\s}]+)[^}]*\}\}")
 ANCHOR_LINE = re.compile(r"ANCHOR(?:_END)?:\s*[\w-]+")
+LIQUID_DATA = re.compile(r"\{%-?\s*data\s+(reusables|variables)\.([\w.-]+)\s*-?%\}")
+LIQUID_DEPTH = 3  # shared snippets refer to variables and to other snippets
 RUST_LICENSES = ("MIT", "Apache-2.0")
 RUST_LICENSE_FILES = ("LICENSE-APACHE", "LICENSE-MIT")
 GENERAL = "general"  # not tied to a programming language
@@ -66,6 +68,7 @@ class Source:
     accepts: Callable[[str], bool] = lambda content: True  # per-file license wording check
     sparse: bool = True  # False: check out the whole repository
     specialistOnly: bool = False  # kept out of the base data; goes to data/frameworks for the language specialists
+    includes: str = "mdbook"  # which entry of RESOLVERS inlines the text its pages refer to
 
 
 SOURCES = [
@@ -138,6 +141,11 @@ SOURCES = [
     Source("docker-docs", GENERAL, "docker/docs", ("Apache-2.0",), "Docker, Inc. and contributors", ("content/manuals", "content/reference"), ("content/manuals/**/*.md", "content/reference/**/*.md"), ("LICENSE",)),
     Source("tldr-pages", GENERAL, "tldr-pages/tldr", ("CC-BY-4.0",), "the tldr-pages team and contributors", ("pages",), ("pages/**/*.md",), ("LICENSE.md",)),
     Source("postgresql-docs", GENERAL, "postgres/postgres", ("PostgreSQL",), "PostgreSQL Global Development Group and the Regents of the University of California", ("doc/src/sgml",), ("doc/src/sgml/**/*.sgml",), ("COPYRIGHT",)),
+    Source(
+        "github-docs", GENERAL, "github/docs", ("CC-BY-4.0", "MIT"), "GitHub, Inc. and contributors",
+        (*(f"content/{folder}" for folder in ("actions", "get-started")), "data/reusables", "data/variables"),
+        tuple(f"content/{folder}/**/*.md" for folder in ("actions", "get-started")), ("LICENSE", "LICENSE-CODE"), includes="liquid",
+    ),
     # security; both keep images under other licenses, which the patterns never take
     Source(
         "openssf-python-secure-coding", "python", "ossf/python-secure-coding-guide", ("CC-BY-4.0", "MIT"), "OpenSSF and contributors",
@@ -212,6 +220,40 @@ def resolveIncludes(content: str, page: Path, root: Path, stats: Counter) -> str
     return INCLUDE.sub(included, content)
 
 
+def variableValue(file: Path, key: str) -> str | None:
+    """A one-line `key: value` entry of a variables file (no YAML library: `check` needs the standard library only)."""
+    found = re.search(rf"^{re.escape(key)}:[ \t]+(.+?)[ \t]*$", file.read_text(errors="replace"), re.MULTILINE)
+    if not found or found.group(1)[0] in "|>":
+        return None
+    value = found.group(1)
+    return value[1:-1] if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"" else value
+
+
+def liquidText(kind: str, name: str, root: Path) -> str | None:
+    parts = name.split(".")
+    if kind == "reusables":
+        target = root.joinpath("data", kind, *parts).with_suffix(".md")
+        return target.read_text(errors="replace").strip() if isInside(target, root) else None
+    target = root.joinpath("data", kind, *parts[:-1]).with_suffix(".yml")
+    return variableValue(target, parts[-1]) if len(parts) > 1 and isInside(target, root) else None
+
+
+def resolveLiquid(content: str, page: Path, root: Path, stats: Counter, depth: int = LIQUID_DEPTH) -> str:
+    """Inline GitHub docs' `{% data reusables.* %}` and `{% data variables.* %}` tags; other Liquid tags stay."""
+    def included(match: re.Match) -> str:
+        text = liquidText(match.group(1), match.group(2), root) if depth else None
+        if text is None:
+            stats["unresolvedIncludes"] += 1
+            return match.group(0)
+        stats["includes"] += 1
+        return resolveLiquid(text, page, root, stats, depth - 1)
+
+    return LIQUID_DATA.sub(included, content)
+
+
+RESOLVERS = {"mdbook": resolveIncludes, "liquid": resolveLiquid}
+
+
 def judge(content: str, path: str, source: Source, index: BenchmarkIndex) -> str | None:
     if not source.accepts(content):
         return "license-wording"
@@ -237,7 +279,7 @@ def readPages(source: Source, stats: Counter) -> Iterator[tuple[str, str]]:
     root = cloneOf(source)
     for page in sourceFiles(source):
         stats["filesIn"] += 1
-        yield page.relative_to(root).as_posix(), resolveIncludes(page.read_text(errors="replace"), page, root, stats)
+        yield page.relative_to(root).as_posix(), RESOLVERS[source.includes](page.read_text(errors="replace"), page, root, stats)
 
 
 def sourceRows(source: Source, index: BenchmarkIndex, stats: Counter) -> list[dict]:
@@ -335,7 +377,7 @@ def attribution(args: argparse.Namespace) -> None:
         "# Documentation and fundamentals sources and attribution",
         "",
         "Written by `scripts/data-docs.py attribution`; do not edit by hand. Ship this list with any published weights.",
-        "Changes made to the texts: mdBook includes inlined, secrets and e-mail addresses replaced, files joined and tokenized.",
+        "Changes made to the texts: mdBook includes and GitHub docs data tags inlined, secrets and e-mail addresses replaced, files joined and tokenized.",
         "",
         "| source | language | repository | commit | licenses | copyright holder |",
         "|---|---|---|---|---|---|",

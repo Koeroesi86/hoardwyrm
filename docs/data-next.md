@@ -6,7 +6,7 @@ Prepared 2026-12-10. The shards the `l-core` run reads (`data/shards`) are not t
 
 | data | goes to | state on 2026-12-10 |
 |---|---|---|
-| General docs (Kubernetes, Docker, TLDR, PostgreSQL, OpenSSF course) and the OpenSSF Python guide | base | imported into `data/filtered` |
+| General docs (Kubernetes, Docker, TLDR, PostgreSQL, GitHub Actions, OpenSSF course) and the OpenSSF Python guide | base | imported into `data/filtered` |
 | Commit changes (CommitPackFT) | base | imported: 55,895 commits, 82M characters (Python 44,347; TypeScript 4,920; Go 4,181; Rust 2,447) |
 | Bug-and-fix pairs | base | generated: 50,000 per language |
 | Compiler errors with fixes | base | generated: 20,000, Python only |

@@ -81,6 +81,18 @@ class DocumentImport(unittest.TestCase):
         self.assertNotIn("outside", text)
         self.assertEqual(stats["unresolvedIncludes"], 1)
 
+    def testLiquidDataTags(self) -> None:
+        (self.root / "data" / "reusables" / "actions").mkdir(parents=True)
+        (self.root / "data" / "variables").mkdir()
+        (self.root / "data" / "variables" / "product.yml").write_text("name: 'GitHub'\nlong: >-\n  folded\n")
+        (self.root / "data" / "reusables" / "actions" / "checkout.md").write_text("uses: checkout on {% data variables.product.name %}\n")
+        stats: Counter = Counter()
+        text = docs.resolveLiquid("- {% data reusables.actions.checkout %}", self.root / "page.md", self.root, stats)
+        self.assertEqual(text, "- uses: checkout on GitHub")
+        for unknown in ("{% data variables.product.long %}", "{% data variables.product.missing %}", "{% data reusables...secret %}"):
+            self.assertEqual(docs.resolveLiquid(unknown, self.root / "page.md", self.root, stats), unknown)
+        self.assertEqual(stats["unresolvedIncludes"], 3)
+
     def testGeneralPagesAreSpreadOverTheLanguages(self) -> None:
         general = next(source for source in docs.SOURCES if source.language == docs.GENERAL)
         chosen = [docs.languageOf(general, f"page-{number}.md") for number in range(100)]

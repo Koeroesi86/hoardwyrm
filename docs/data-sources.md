@@ -209,3 +209,17 @@ Images, some under other licenses (including non-commercial), are not taken. Not
 | kept | 55,895 commits (`data/commits-raw/manifest.json` has the counts) |
 
 It is used for the next build only (`docs/data-next.md`).
+
+## Added: GitHub documentation (2026-12-10)
+
+| item | value |
+|---|---|
+| source | `github/docs`, commit in [attribution.md](attribution.md) |
+| license | content and shared snippets CC BY 4.0 (`LICENSE`), code MIT (`LICENSE-CODE`), as stated in its README |
+| taken | `content/actions` and `content/get-started`; spread over the four languages |
+| changes | `{% data reusables.* %}` and `{% data variables.* %}` tags inlined; 153 uses of values that depend on the product version stay as tags, as do other Liquid tags |
+| opt-out | the project's own documentation, so no opt-out list |
+| redistribution | allowed with the license text, credit and a note of changes |
+| measured with `import` | 373 files, 371 kept (2 dropped for a private key block), 2,980,125 characters |
+
+It is used for the next build only (`docs/data-next.md`). The effect on the model is untested.

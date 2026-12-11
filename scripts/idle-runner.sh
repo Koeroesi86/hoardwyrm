@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs TRAIN_COMMAND while the laptop is idle and stops it (SIGTERM, so it can checkpoint) when it is in use.
 # With GPU_CLOCK_LIMIT_ACTIVE set it also trains while the screen is on, at that lower clock, until another program uses the GPU.
+# GPU_CLOCK_LIMIT=0 disables training with the screen off, GPU_CLOCK_LIMIT_ACTIVE=0 (or empty) with the screen on.
 # usage: idle-runner.sh            run the watcher in the foreground (what the systemd unit does)
 #        idle-runner.sh status     show what the watcher would decide now
 # Settings come from the environment or `.env` in the project root; see `.env.example`.
@@ -23,6 +24,7 @@ idleCommand="$(setting IDLE_COMMAND '')"
 idleMinSeconds="$(setting IDLE_MIN_SECONDS 300)"
 stopTimeout="$(setting STOP_TIMEOUT 180)"
 requireAc="$(setting REQUIRE_AC 1)"
+idleClock="$(setting GPU_CLOCK_LIMIT '')"
 activeClock="$(setting GPU_CLOCK_LIMIT_ACTIVE '')"
 pollSeconds=10
 # someone is at the machine: give the GPU up sooner
@@ -92,12 +94,27 @@ screenPace() {
   screenIdle && echo full || echo low
 }
 
+# a clock limit of 0 turns a pace off; the low pace also needs a limit to be set at all
+paceEnabled() {
+  case "$1" in
+    full) [ "$idleClock" != 0 ] ;;
+    low) [ -n "$activeClock" ] && [ "$activeClock" != 0 ] ;;
+  esac
+}
+
+disabledReason() {
+  case "$1" in
+    full) echo "idle, but training is disabled (GPU_CLOCK_LIMIT=0)" ;;
+    low) echo "in use (IDLE_MODE=$idleMode)" ;;
+  esac
+}
+
 # prints the pace to train at (full or low), fails when training must not run
 wantedPace() {
   local wanted
   onAcPower || return 1
   wanted="$(screenPace)"
-  [ "$wanted" = full ] || [ -n "$activeClock" ] || return 1
+  paceEnabled "$wanted" || return 1
   ! gpuBusyElsewhere "$wanted" || return 1
   echo "$wanted"
 }
@@ -106,7 +123,7 @@ reason() {
   local wanted
   onAcPower || { echo "on battery"; return; }
   wanted="$(screenPace)"
-  [ "$wanted" = full ] || [ -n "$activeClock" ] || { echo "in use (IDLE_MODE=$idleMode)"; return; }
+  paceEnabled "$wanted" || { disabledReason "$wanted"; return; }
   gpuBusyElsewhere "$wanted" && { echo "another program uses the GPU"; return; }
   [ "$wanted" = full ] && echo "free" || echo "in use, GPU free: low pace ($activeClock MHz)"
 }

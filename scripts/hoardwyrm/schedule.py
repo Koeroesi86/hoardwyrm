@@ -32,6 +32,9 @@ SCHEDULES = {
     "smoke": Schedule(36_864, (Stage(1024, 2, 1 / 3, checkpointing=False), Stage(4096, 1, 2 / 3, 0.25))),
     # smoke with doubled accumulation: one process doing what two do with "smoke" (tests/distributed-check.py)
     "smoke-pair": Schedule(36_864, (Stage(1024, 4, 1 / 3, checkpointing=False), Stage(4096, 2, 2 / 3, 0.25))),
+    # the same two with activation offload in the second stage
+    "smoke-offload": Schedule(36_864, (Stage(1024, 2, 1 / 3, checkpointing=False), Stage(4096, 1, 2 / 3, 0.25, True))),
+    "smoke-offload-pair": Schedule(36_864, (Stage(1024, 4, 1 / 3, checkpointing=False), Stage(4096, 2, 2 / 3, 0.25, True))),
 }
 
 

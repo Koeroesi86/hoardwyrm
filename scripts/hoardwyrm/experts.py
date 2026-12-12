@@ -3,6 +3,7 @@
 import torch
 
 from hoardwyrm.model import Model
+from hoardwyrm.shard import fullTensor, shardLike
 
 MARK = ".experts."
 # weights a checkpoint may lack (the model then keeps its fresh ones): adapters and multi-token heads
@@ -14,20 +15,21 @@ def isOptional(name: str) -> bool:
 
 
 def expertState(model: Model) -> dict[str, torch.Tensor]:
-    """A CPU copy of the resident expert's weights."""
-    return {name: value.detach().to("cpu", copy=True) for name, value in model.state_dict().items() if MARK in name}
+    """A CPU copy of the resident expert's weights. Collective when the model is sharded, like coreState."""
+    return {name: fullTensor(value.detach()).to("cpu", copy=True) for name, value in model.state_dict().items() if MARK in name}
 
 
 def coreState(model: Model) -> dict[str, torch.Tensor]:
     """A CPU copy of everything except the resident expert."""
-    return {name: value.detach().to("cpu", copy=True) for name, value in model.state_dict().items() if MARK not in name}
+    return {name: fullTensor(value.detach()).to("cpu", copy=True) for name, value in model.state_dict().items() if MARK not in name}
 
 
 def loadExpertState(model: Model, state: dict[str, torch.Tensor]) -> None:
-    expected = {name for name in model.state_dict() if MARK in name}
+    current = model.state_dict()
+    expected = {name for name in current if MARK in name}
     if set(state) != expected:
         raise ValueError(f"expert weights do not match the model: {sorted(set(state) ^ expected)[:4]}")
-    model.load_state_dict(state, strict=False)
+    model.load_state_dict({name: shardLike(value, current[name]) for name, value in state.items()}, strict=False)
 
 
 def loadWeights(model: Model, saved: dict) -> None:

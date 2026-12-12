@@ -27,10 +27,10 @@ Start the trainer with torchrun; one process per GPU:
 torchrun --standalone --nproc-per-node 8 --shutdown-timeout 600 scripts/train.py --name s-core --preset small --resume
 ```
 
-- **What is split:** the data. Every GPU holds a full copy of the model, reads its own windows, and the gradients are averaged
-  before the optimizer step (`scripts/hoardwyrm/parallel.py`). All GPUs train the same language in a step.
-- **What is not split:** the model (no FSDP). Each GPU needs room for all the weights, gradients and optimizer state.
-  For a 3B core that is about 30 GB with fp32 weights and 8-bit Adam (computed, not measured), so 24 GB cards are not enough.
+- **What is split:** the data. Every GPU reads its own windows and the gradients are averaged before the optimizer step
+  (`scripts/hoardwyrm/parallel.py`). All GPUs train the same language in a step.
+- **The model:** by default every GPU holds all of it, with its gradients and optimizer state. `--shard-model` splits those
+  over the GPUs (below).
 - **Steps:** a step reads `accumulate x processes` windows, so the same token budget has that many fewer steps. The learning
   rate is not rescaled for the larger batch. `--language-block` counts steps, so the languages change fewer times.
 - **Resume:** needs the same number of processes (checked). One process behaves as before, and old checkpoints resume.
@@ -38,6 +38,34 @@ torchrun --standalone --nproc-per-node 8 --shutdown-timeout 600 scripts/train.py
 - **Stopping:** SIGTERM to torchrun is forwarded to every process; they agree on the window to stop at, and the first one
   writes the checkpoint. torchrun then exits 1, not 75. Set `--shutdown-timeout` well above the time a checkpoint takes
   (the default 30 s can kill a large save).
+
+### Sharding the model: `--shard-model`
+
+For a model that does not fit on one GPU. PyTorch's FSDP2 splits weights, gradients and optimizer state over the processes and
+gathers one layer's weights while that layer runs (`scripts/hoardwyrm/shard.py`).
+
+- **Optimizer:** 8-bit Adam does not accept sharded tensors, so each process runs it on its own piece. It quantises in blocks,
+  so the result differs slightly from an unsharded run (up to 4e-3 in one weight after 6 tiny steps). With `--optimizer adamw`
+  the two agree to rounding.
+- **Checkpoints:** `step-*.pt` holds the full weights, so evals, export and `--init-from` read it as usual. The optimizer state
+  is in `optimizer-<step>-rank<k>.pt`, one per process. A resume needs those files, the same number of processes and
+  `--shard-model` again. The run directory must be shared by all processes (not set up for several hosts).
+- **Checkpointing** is forced on in every stage: without it autograd would keep every layer's gathered weights.
+- **CPU RAM:** every process builds the whole model in fp32 and gathers the whole weights for a checkpoint. For the 3B shape
+  that is about 12 GB per process for one copy, and loading or saving needs more than one (computed, not measured).
+
+A 3B core, using the placeholder shape of `docs/probe-local-half.md` (preset `xl`; never trained):
+
+```
+torchrun --standalone --nproc-per-node 4 --shutdown-timeout 1800 scripts/train.py --name xl-core --preset xl --mixture \
+    --ffn-hidden 8192 --expert-ffn 704 --shard-model --resume
+```
+
+**Whether it fits on 24 GB cards is an estimate.** Weights, gradients and 8-bit state of 3.11B parameters are about 31 GB,
+so 16 GB per card on two cards and 8 GB on four. On top come one gathered layer (under 1 GB) and, without offload, the
+checkpointed layer inputs: about 0.8 GB at 4k, 6 GB at 32k and 24 GB at 128k (which the core schedule offloads). So four
+24 GB cards should have room, and two would be tight at 32k. What was measured, on the 169M mixture, is in
+`docs/probe-shard-memory.md`; at that size fixed costs hide most of the saving, so it does not confirm the estimate.
 
 ### Checked
 
@@ -52,8 +80,16 @@ On a cold compile cache, the first two-process run differed from later ones by r
 digit; after 6 steps up to 1e-2 in a few embedding weights). The two copies inside each run stayed identical. A single process
 did not show this. The cause was not investigated, so bit-exact resume is only shown with a warm cache.
 
-Not tested: nccl between two or more GPUs, different GPUs or hosts, 32k and 128k lengths, activation offload, adapters,
-multi-token heads, and any speed-up (two processes on one GPU say nothing about it).
+The sharded cases (two processes on one GPU over nccl, with `NCCL_MULTI_RANK_GPU_ENABLE=1`), dense, mixture, frozen core,
+and a mixture with offload, adapters and multi-token heads:
+
+- against one unsharded process, with plain AdamW: largest weight difference 2e-9 to 4e-9, frozen core 5e-10, the last
+  case 7e-5;
+- stopped and resumed, with 8-bit Adam: identical to straight through;
+- resume with one process: refused.
+
+Not tested: nccl between two or more GPUs, different GPUs or hosts, more than two processes, the `xl` preset, `--shard-model`
+at 32k and 128k in the trainer, and any speed-up (two processes on one GPU say nothing about it).
 
 ## Sampling documentation more often
 

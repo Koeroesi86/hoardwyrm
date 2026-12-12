@@ -1,10 +1,11 @@
-"""Data-parallel training: every process holds a full copy of the model, reads its own windows and averages gradients.
+"""Data-parallel training: every process reads its own windows and the gradients are averaged.
 
 The processes are started by torchrun (which sets RANK, WORLD_SIZE and LOCAL_RANK); without it there is one process and
 every method does nothing. All processes train the same language in a step, so a mixture's resident expert is the same
 everywhere. The averaging is done by hand after backward, not with DistributedDataParallel: the expert swap replaces
 parameters' contents and optimizers between steps, and checkpoint offload uses a custom autograd function.
-The model is not sharded: each GPU must hold all of it, with its gradients and optimizer state.
+Without --shard-model each GPU holds all of the model, with its gradients and optimizer state; with it, FSDP2 splits them
+and averages the gradients itself (hoardwyrm/shard.py).
 """
 
 import os

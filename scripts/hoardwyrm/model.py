@@ -52,6 +52,8 @@ PRESETS = {
     "small": {"dModel": 512, "nHeads": 8, "nKvHeads": 2, "ffnHidden": 1536},
     "base": {},
     "large": {"dModel": 1024, "nHeads": 16, "nKvHeads": 4, "ffnHidden": 2816},
+    # the 3B core's placeholder shape (docs/probe-local-half.md): only for rented GPUs with --shard-model, never trained
+    "xl": {"dModel": 2560, "nHeads": 40, "nKvHeads": 8, "ffnHidden": 8192, "nLayers": 36},
 }
 
 

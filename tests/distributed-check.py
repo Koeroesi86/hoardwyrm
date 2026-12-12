@@ -1,8 +1,10 @@
 """Does training on two processes compute what one process does, and resume exactly? Needs data/shards.
 
-    python tests/distributed-check.py               # needs one GPU, which the two processes share (gloo)
+    python tests/distributed-check.py               # needs one GPU, which the two processes share
+    python tests/distributed-check.py sharded-mixture nccl    # only the named cases
 
-nccl is run with one process only: nccl between GPUs needs a machine with two.
+The replicated cases share the GPU over gloo and run nccl with one process. The sharded cases (--shard-model) need nccl,
+which NCCL_MULTI_RANK_GPU_ENABLE lets run two processes on one GPU; nccl between GPUs needs a machine with two.
 
 For a dense and a mixture model (tiny preset, 6 steps over two sequence lengths):
 - two processes with the "smoke" schedule against one process with "smoke-pair" (the same windows in each step), which
@@ -10,6 +12,8 @@ For a dense and a mixture model (tiny preset, 6 steps over two sequence lengths)
 - two processes stopped after step 2 and after step 4, then resumed, against straight through;
 - two processes stopped with SIGTERM to torchrun, then resumed (the idle-runner's way of stopping);
 - a resume with another number of processes must be refused;
+- sharded: all of the above, with offload, adapters and multi-token heads in one case. "One process" is unsharded, and
+  the comparison with it uses plain AdamW: 8-bit Adam quantises in blocks that fall differently on split tensors;
 - one process under torchrun with nccl against a plain run, which must be identical.
 
 The frozen-core case is phase B (expert training), where only the experts have gradients to average.
@@ -28,12 +32,18 @@ import torch
 
 ROOT = Path(__file__).resolve().parent.parent
 TRAIN = str(ROOT / "scripts" / "train.py")
-BASE = ["--preset", "tiny", "--languages", "go", "rust", "--log-every", "1", "--backend", "gloo"]
+BASE = ["--preset", "tiny", "--languages", "go", "rust", "--log-every", "1"]
 MODELS = {
     "dense": [],
     "mixture": ["--mixture", "--ffn-hidden", "256", "--expert-ffn", "256", "--language-block", "2"],
 }
 MODELS["frozen"] = [*MODELS["mixture"], "--freeze-core"]
+# label: (model flags, flags of the two-process runs, schedule)
+REPLICATED = ["--backend", "gloo"]
+SHARDED = ["--backend", "nccl", "--shard-model"]
+CASES = {label: (flags, REPLICATED, "smoke") for label, flags in MODELS.items()}
+CASES |= {f"sharded-{label}": (flags, SHARDED, "smoke") for label, flags in MODELS.items()}
+CASES["sharded-extras"] = ([*MODELS["mixture"], "--adapter-rank", "4", "--mtp-heads", "1"], SHARDED, "smoke-offload")
 STOPS = (2, 4)
 # rounding only: the mean of two gradients is summed in another order than one process's accumulation
 PAIR_TOLERANCE = 2e-3
@@ -46,7 +56,7 @@ def command(runDir: Path, processes: int, extra: list[str]) -> list[str]:
 
 
 def environment() -> dict[str, str]:
-    return {**os.environ, "OMP_NUM_THREADS": "4"}
+    return {**os.environ, "OMP_NUM_THREADS": "4", "NCCL_MULTI_RANK_GPU_ENABLE": "1"}
 
 
 def train(runDir: Path, processes: int, extra: list[str], expected: int) -> None:
@@ -76,9 +86,13 @@ def report(label: str, difference: float, limit: float) -> bool:
     return passed
 
 
-def checkPair(label: str, extra: list[str], straight: Path) -> bool:
-    single = straight.with_name(f"{label}-single")
-    train(single, 1, [*extra, "--schedule", "smoke-pair"], 0)
+def checkPair(label: str, root: Path) -> bool:
+    model, parallel, schedule = CASES[label]
+    if "--shard-model" in parallel:
+        model = [*model, "--optimizer", "adamw"]
+    straight, single = (root / f"{label}-pair-{name}" for name in ("two", "one"))
+    train(straight, 2, [*model, *parallel, "--schedule", schedule], 0)
+    train(single, 1, [*model, "--schedule", f"{schedule}-pair"], 0)
     print(f"{label} losses, two processes {[round(x, 4) for x in losses(straight)]}")
     print(f"{label} losses, one process   {[round(x, 4) for x in losses(single)]}")
     return report(f"{label}: two processes vs one", largestDifference(straight, single), PAIR_TOLERANCE)
@@ -125,32 +139,34 @@ def checkNccl(root: Path) -> bool:
     extra = [*MODELS["mixture"], "--schedule", "smoke"]
     train(plain, 1, extra, 0)
     launcher = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node", "1", TRAIN]
-    done = subprocess.run([*launcher, "--name", launched.name, "--run-dir", str(launched), *BASE, *extra, "--backend", "nccl"], capture_output=True, text=True, env=environment(), timeout=1200)
+    done = subprocess.run([*launcher, "--name", launched.name, "--run-dir", str(launched), *BASE, *extra], capture_output=True, text=True, env=environment(), timeout=1200)
     if done.returncode:
         raise SystemExit(f"nccl run failed with {done.returncode}\n{done.stderr[-4000:]}")
     return report("nccl, one process vs plain run", largestDifference(plain, launched), 1e-6)
 
 
-def check(label: str, extra: list[str], root: Path) -> bool:
+def check(label: str, root: Path) -> bool:
+    if label == "nccl":
+        return checkNccl(root)
+    model, parallel, schedule = CASES[label]
     straight, again = (root / f"{label}-{name}" for name in ("straight", "again"))
-    smoke = [*extra, "--schedule", "smoke"]
+    smoke = [*model, *parallel, "--schedule", schedule]
     # the first run on a cold compile cache differs by rounding from later ones, which would loosen every limit below
     train(straight.with_name(f"{label}-warmup"), 2, smoke, 0)
     train(straight, 2, smoke, 0)
     train(again, 2, smoke, 0)
     noise = largestDifference(straight, again)
     print(f"{label}: two straight runs differ by {noise:.2e}")
-    results = [checkPair(label, extra, straight)]
+    results = [checkPair(label, root)]
     results += [checkResume(label, smoke, straight, noise, stop) for stop in STOPS]
-    results += [checkSigterm(label, smoke, straight, noise), checkOtherSize(label, smoke, straight)]
+    results += [checkSigterm(label, smoke, straight, noise), checkOtherSize(label, [*model, "--schedule", schedule], straight)]
     return all(results)
 
 
 def main() -> None:
     (ROOT / "checkpoints").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "checkpoints", prefix="distributed-check-") as directory:
-        results = [check(label, extra, Path(directory)) for label, extra in MODELS.items()]
-        results.append(checkNccl(Path(directory)))
+        results = [check(label, Path(directory)) for label in sys.argv[1:] or [*CASES, "nccl"]]
     sys.exit(0 if all(results) else 1)
 
 

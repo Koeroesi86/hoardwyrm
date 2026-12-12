@@ -19,6 +19,9 @@ world-size times as many tokens and a run has that many fewer steps; a resume ne
 
   torchrun --standalone --nproc-per-node 8 scripts/train.py --name s-core --preset small --resume
 
+--shard-model also splits the model over the processes (FSDP2), for models that do not fit on one GPU. Each process then
+writes its own optimizer state next to the checkpoint; a resume needs those files.
+
 A checkpoint holds the weights, every optimizer state, the step and the RNG states. The data position is the step itself
 (scripts/hoardwyrm/loader.py), so nothing else is needed to continue.
 """
@@ -46,13 +49,15 @@ from hoardwyrm.loader import TrainSampler
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
 from hoardwyrm.parallel import Group
 from hoardwyrm.schedule import SCHEDULES, Stage, stageSteps
+from hoardwyrm.shard import OwnParams, shardModel
 
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_INTERRUPTED = 75
 # settings newer than some checkpoints, with the value those runs used
-ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False, "worldSize": 1}
+ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False, "worldSize": 1, "shardModel": False}
 ANNEAL_SETTINGS = ("annealShare", "annealFrom")  # may change on resume while annealing has not begun
 MIXTURE = {"ffnHidden": 1408, "expertFfn": 1408}  # the decided mixture recipe (CLAUDE.md)
+OWN_STATE = ("coreOptimizer", "expertOptimizers")  # differs between processes when the model is sharded
 
 
 class StopRequest:
@@ -105,6 +110,11 @@ def makeOptimizer(params: list, kind: str) -> torch.optim.Optimizer | None:
     return bnb.optim.AdamW8bit(groups, lr=0.0, betas=(0.9, 0.95))
 
 
+def ownOptimizer(params: list, kind: str) -> tuple[OwnParams, torch.optim.Optimizer | None]:
+    own = OwnParams(params)
+    return own, makeOptimizer(own.pieces, kind)
+
+
 def toCpu(value):
     """A CPU copy of a (nested) optimizer state."""
     if isinstance(value, torch.Tensor):
@@ -125,6 +135,7 @@ class ExpertBank:
         self.weights = weights
         self.optimizerStates = optimizerStates
         self.active: int | None = None
+        self.own: OwnParams | None = None
         self.optimizer: torch.optim.Optimizer | None = None
 
     def parameters(self) -> list:
@@ -135,7 +146,7 @@ class ExpertBank:
             return
         self.stash()
         loadExpertState(self.model, self.weights[index])
-        self.optimizer = makeOptimizer(self.parameters(), self.kind)
+        self.own, self.optimizer = ownOptimizer(self.parameters(), self.kind)
         if index in self.optimizerStates:
             self.optimizer.load_state_dict(self.optimizerStates[index])
         self.active = index
@@ -150,7 +161,7 @@ class ExpertBank:
 
 def runSettings(args: argparse.Namespace) -> dict:
     """Everything that decides what the run computes; a resume must match it."""
-    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare", "qualityShare", "annealShare", "annealFrom", "adapterRank", "trainFinalNorm", "mtpHeads", "mtpWeight", "compileBlocks", "worldSize")
+    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare", "qualityShare", "annealShare", "annealFrom", "adapterRank", "trainFinalNorm", "mtpHeads", "mtpWeight", "compileBlocks", "worldSize", "shardModel")
     return {name: getattr(args, name) for name in names}
 
 
@@ -205,11 +216,13 @@ class Run:
         experts = startingExperts(self.model, indices, args.seed, saved.get("experts") or {}) if args.mixture else {}
         if saved:
             loadWeights(self.model, saved)
-        self.model.to(device)
         for name, param in self.model.named_parameters():
             param.requires_grad = not args.freezeCore or ".experts." in name or (args.trainFinalNorm and name.startswith("norm."))
+        if args.shardModel:
+            shardModel(self.model, args.worldSize)  # before the move, so the GPU never holds the whole model
+        self.model.to(device)
         core = [param for name, param in self.model.named_parameters() if ".experts." not in name]
-        self.optimizer = makeOptimizer(core, args.optimizer)
+        self.own, self.optimizer = ownOptimizer(core, args.optimizer)
         if resuming and self.optimizer:
             self.optimizer.load_state_dict(saved["coreOptimizer"])
         self.bank = ExpertBank(self.model, args.optimizer, experts, dict(saved["expertOptimizers"]) if resuming else {}) if args.mixture else None
@@ -221,7 +234,11 @@ class Run:
     def optimizers(self) -> list[torch.optim.Optimizer]:
         return [item for item in (self.optimizer, self.bank.optimizer if self.bank else None) if item]
 
+    def ownParams(self) -> list[OwnParams]:
+        return [item for item in (self.own, self.bank.own if self.bank else None) if item]
+
     def checkpoint(self) -> dict:
+        """Every process must call this when the model is sharded: the weights are gathered."""
         if self.bank:
             self.bank.stash()
         return {
@@ -241,13 +258,35 @@ def checkpoints(runDir: Path) -> list[Path]:
     return sorted(runDir.glob("step-*.pt"))
 
 
-def save(run: Run, runDir: Path, keep: int) -> None:
-    """Write atomically, then drop all but the newest `keep` checkpoints."""
-    target = runDir / f"step-{run.step:08d}.pt"
-    torch.save(run.checkpoint(), target.with_suffix(".tmp"))
+def optimizerFile(runDir: Path, step: int, rank: int) -> Path:
+    """The optimizer state of one process of a sharded run. Not named step-*.pt, which is what a resume looks for."""
+    return runDir / f"optimizer-{step:08d}-rank{rank}.pt"
+
+
+def writeAtomically(state: dict, target: Path) -> None:
+    torch.save(state, target.with_suffix(".tmp"))
     os.replace(target.with_suffix(".tmp"), target)
+
+
+def save(run: Run, runDir: Path, keep: int, group: Group) -> None:
+    """Write atomically, then drop all but the newest `keep` checkpoints. Every process calls this; the first one writes the
+    checkpoint, after each process of a sharded run has written its own optimizer state."""
+    sharded = run.settings["shardModel"]
+    if not sharded and not group.isMain:
+        return
+    state = run.checkpoint()
+    if sharded:
+        writeAtomically({name: state[name] for name in OWN_STATE}, optimizerFile(runDir, run.step, group.rank))
+        state = {**state, **{name: {} for name in OWN_STATE}}
+        group.barrier()  # a checkpoint exists only when all its optimizer files do
+    if not group.isMain:
+        return
+    target = runDir / f"step-{run.step:08d}.pt"
+    writeAtomically(state, target)
     for old in checkpoints(runDir)[:-keep]:
         old.unlink()
+        for own in runDir.glob(f"optimizer-{old.stem.removeprefix('step-')}-rank*.pt"):
+            own.unlink()
     print(f"saved {target}", flush=True)
 
 
@@ -262,7 +301,14 @@ def annealUnused(settings: dict, step: int) -> bool:
     return not settings["annealShare"] or step <= int(totalSteps * settings["annealFrom"])
 
 
-def startingPoint(args: argparse.Namespace) -> dict:
+def withOwnState(saved: dict, runDir: Path, rank: int) -> dict:
+    """A sharded run's checkpoint with this process's optimizer state put back."""
+    if not saved["run"]["shardModel"]:
+        return saved
+    return {**saved, **torch.load(optimizerFile(runDir, saved["step"], rank), map_location="cpu", weights_only=True)}
+
+
+def startingPoint(args: argparse.Namespace, rank: int) -> dict:
     existing = checkpoints(args.runDir)
     if existing and not args.resume:
         raise SystemExit(f"{args.runDir} already has checkpoints: pass --resume, or choose another --name")
@@ -278,7 +324,7 @@ def startingPoint(args: argparse.Namespace) -> dict:
         raise SystemExit(f"settings differ from {existing[-1]} (saved, given): {refused}")
     if changed:
         print(f"settings changed before annealing begins (saved, given): {changed}", flush=True)
-    return {**saved, "run": given}
+    return withOwnState({**saved, "run": given}, args.runDir, rank)
 
 
 @dataclass
@@ -299,7 +345,8 @@ def prepareStage(run: Run, args: argparse.Namespace, index: int, totalSteps: int
     # Compile each stage from a clean slate: kernels built after another sequence length can round differently from ones
     # built first, and a resumed process only ever builds them first.
     torch._dynamo.reset()
-    run.model.cfg = replace(run.model.cfg, offloadActivations=stage.offload, checkpointing=stage.checkpointing)
+    # sharded without checkpointing, autograd would keep every layer's gathered weights until the backward
+    run.model.cfg = replace(run.model.cfg, offloadActivations=stage.offload, checkpointing=stage.checkpointing or args.shardModel)
     weights = dict(zip(args.languages, args.weights))
     minDocTokens = int(stage.seqLen * stage.minDocShare)
     sampler = TrainSampler(args.data, weights, stage.seqLen, args.seed, minDocTokens, args.docsShare, args.qualityShare)
@@ -329,13 +376,17 @@ def trainStep(run: Run, args: argparse.Namespace, data: StageData, stage: Stage,
         auxiliary = run.model.auxLoss.item() if run.model.cfg.mtpHeads else 0.0  # logged loss stays the next-token loss
         total += (loss.item() - auxiliary) / stage.accumulate
     trainable = [p for p in run.model.parameters() if p.requires_grad]
-    group.averageGradients(trainable)
+    if not args.shardModel:
+        group.averageGradients(trainable)  # a sharded model's gradients are already the mean over the processes
     total = group.mean(total)
     gradNorm = torch.nn.utils.clip_grad_norm_(trainable, 1.0).item()
     if not math.isfinite(total) or not math.isfinite(gradNorm):
         raise SystemExit(f"non-finite loss or gradient at step {run.step} ({total}, {gradNorm}); nothing saved")
+    for own in run.ownParams():
+        own.takeGradients()
     for optimizer in run.optimizers():
         optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
     run.model.zero_grad(set_to_none=True)
     run.step += 1
     positions = stage.seqLen
@@ -377,7 +428,7 @@ def train(args: argparse.Namespace, group: Group) -> int:
     stop = StopRequest()
     device = group.device
     args.runDir.mkdir(parents=True, exist_ok=True)
-    run = Run(args, startingPoint(args), device)
+    run = Run(args, startingPoint(args, group.rank), device)
     group.barrier()  # every process has read the checkpoint before the first one can replace it
     schedule = SCHEDULES[args.schedule]
     counts = stageSteps(schedule, args.totalTokens, group.worldSize)
@@ -388,7 +439,7 @@ def train(args: argparse.Namespace, group: Group) -> int:
     lastSave = lastLog = time.monotonic()
     sinceLog = 0
     with makeProfiler(args) as profiler:
-        while run.step < ends[-1] and not stop.requested:
+        while run.step < ends[-1] and not group.anyTrue(stop.requested):  # asked together: a signal may reach one process first
             index = next(i for i, end in enumerate(ends) if run.step < end)
             if not data or data.index != index:
                 data = prepareStage(run, args, index, ends[-1], device)
@@ -407,11 +458,10 @@ def train(args: argparse.Namespace, group: Group) -> int:
                 appendLog(args.runDir, record)
                 print(f"step {run.step:>8}  {record['seqLen']:>6}  {record['language']:<10}  loss {record['loss']:.3f}  {record['tokensPerSecond']:,.0f} tok/s  {record['peakReservedGiB']:.2f} GiB", flush=True)
                 lastLog, sinceLog = time.monotonic(), 0
-            if group.isMain and time.monotonic() - lastSave >= args.checkpointMinutes * 60 and run.step < ends[-1]:
-                save(run, args.runDir, args.keep)
+            if run.step < ends[-1] and group.anyTrue(time.monotonic() - lastSave >= args.checkpointMinutes * 60):
+                save(run, args.runDir, args.keep, group)
                 lastSave = time.monotonic()
-    if group.isMain:
-        save(run, args.runDir, args.keep)
+    save(run, args.runDir, args.keep, group)
     group.barrier()  # torchrun kills the others as soon as one exits non-zero, so nobody leaves while the checkpoint is written
     return 0 if run.step >= ends[-1] else EXIT_INTERRUPTED
 
@@ -440,6 +490,7 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--mtp-weight", dest="mtpWeight", type=float, default=0.2)
     parser.add_argument("--compile-blocks", dest="compileBlocks", action="store_true", help="torch.compile every block (not yet probed)")
     parser.add_argument("--backend", default="nccl", help="torch.distributed backend of a torchrun run; gloo lets two processes share one GPU (tests)")
+    parser.add_argument("--shard-model", dest="shardModel", action="store_true", help="split weights, gradients and optimizer state over the torchrun processes (FSDP2)")
     parser.add_argument("--profile", type=int, default=0, help="profile this many steps into <run>/profile.txt")
     parser.add_argument("--schedule", choices=SCHEDULES, default="core")
     parser.add_argument("--total-tokens", dest="totalTokens", type=int, default=None)
@@ -483,6 +534,8 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is not available")
     group = Group(args.backend)
+    if args.shardModel and not group.active:
+        raise SystemExit("--shard-model needs torchrun")
     code = train(args, group)
     group.close()
     sys.exit(code)

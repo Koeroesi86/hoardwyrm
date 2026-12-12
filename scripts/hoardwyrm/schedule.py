@@ -30,8 +30,11 @@ SCHEDULES = {
     "specialist": Schedule(300_000_000, (Stage(4096, 8, 0.70, checkpointing=False), Stage(32768, 1, 0.25, 0.25), Stage(131072, 1, 0.05, 0.25, True)), 1e-4, 0.3),
     "memory": Schedule(262_144, (Stage(131072, 1, 1.0, 0.25, True),)),  # two steps at 128k, to read the peak memory
     "smoke": Schedule(36_864, (Stage(1024, 2, 1 / 3, checkpointing=False), Stage(4096, 1, 2 / 3, 0.25))),
+    # smoke with doubled accumulation: one process doing what two do with "smoke" (tests/distributed-check.py)
+    "smoke-pair": Schedule(36_864, (Stage(1024, 4, 1 / 3, checkpointing=False), Stage(4096, 2, 2 / 3, 0.25))),
 }
 
 
-def stageSteps(schedule: Schedule, totalTokens: int) -> list[int]:
-    return [max(1, round(totalTokens * stage.share / (stage.seqLen * stage.accumulate))) for stage in schedule.stages]
+def stageSteps(schedule: Schedule, totalTokens: int, worldSize: int = 1) -> list[int]:
+    """Optimizer steps per stage; each of worldSize processes reads stage.accumulate windows in a step."""
+    return [max(1, round(totalTokens * stage.share / (stage.seqLen * stage.accumulate * worldSize))) for stage in schedule.stages]

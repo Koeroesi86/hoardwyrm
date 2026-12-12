@@ -19,6 +19,42 @@ the mixture core and expert training.
 
 Not implemented: the RoPE base schedule (the base is fixed at 1,000,000).
 
+## Several GPUs
+
+Start the trainer with torchrun; one process per GPU:
+
+```
+torchrun --standalone --nproc-per-node 8 --shutdown-timeout 600 scripts/train.py --name s-core --preset small --resume
+```
+
+- **What is split:** the data. Every GPU holds a full copy of the model, reads its own windows, and the gradients are averaged
+  before the optimizer step (`scripts/hoardwyrm/parallel.py`). All GPUs train the same language in a step.
+- **What is not split:** the model (no FSDP). Each GPU needs room for all the weights, gradients and optimizer state.
+  For a 3B core that is about 30 GB with fp32 weights and 8-bit Adam (computed, not measured), so 24 GB cards are not enough.
+- **Steps:** a step reads `accumulate x processes` windows, so the same token budget has that many fewer steps. The learning
+  rate is not rescaled for the larger batch. `--language-block` counts steps, so the languages change fewer times.
+- **Resume:** needs the same number of processes (checked). One process behaves as before, and old checkpoints resume.
+  `scripts/train-status.py` needs `--world-size`.
+- **Stopping:** SIGTERM to torchrun is forwarded to every process; they agree on the window to stop at, and the first one
+  writes the checkpoint. torchrun then exits 1, not 75. Set `--shutdown-timeout` well above the time a checkpoint takes
+  (the default 30 s can kill a large save).
+
+### Checked
+
+`tests/distributed-check.py`, tiny preset, 6 steps, two processes sharing one RTX 4070 Laptop over gloo (2026-12-12), for a
+dense model, a mixture and a mixture with a frozen core:
+
+- against one process doing the same windows: largest weight difference 0 (dense), 1.2e-7 (mixture); frozen core within 2e-3;
+- stopped with `--stop-after` or SIGTERM and resumed: same as straight through;
+- one process under torchrun with nccl: identical to a plain run.
+
+On a cold compile cache, the first two-process run differed from later ones by rounding (first gradient norm in the seventh
+digit; after 6 steps up to 1e-2 in a few embedding weights). The two copies inside each run stayed identical. A single process
+did not show this. The cause was not investigated, so bit-exact resume is only shown with a warm cache.
+
+Not tested: nccl between two or more GPUs, different GPUs or hosts, 32k and 128k lengths, activation offload, adapters,
+multi-token heads, and any speed-up (two processes on one GPU say nothing about it).
+
 ## Sampling documentation more often
 
 `--docs-share 0.02` takes that share of the training windows from the documents of `scripts/data-docs.py` (documentation and

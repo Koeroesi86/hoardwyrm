@@ -62,7 +62,7 @@ def stageLine(index: int, stage: Stage, steps: int, start: int, step: int) -> st
 def report(args: argparse.Namespace) -> None:
     runDir = ROOT / "checkpoints" / args.name
     schedule = SCHEDULES[args.schedule]
-    counts = stageSteps(schedule, args.totalTokens or schedule.totalTokens)
+    counts = stageSteps(schedule, args.totalTokens or schedule.totalTokens, args.worldSize)
     starts = [0, *itertools.accumulate(counts)][:-1]
     records = readLog(runDir)
     saved = sorted(runDir.glob("step-*.pt"))
@@ -76,7 +76,7 @@ def report(args: argparse.Namespace) -> None:
     stage = schedule.stages[index]
     recent = records[-RECENT_RECORDS:]
     speed = sum(r["tokensPerSecond"] for r in recent) / max(len(recent), 1)
-    tokensPerStep = [s.seqLen * s.accumulate for s in schedule.stages]
+    tokensPerStep = [s.seqLen * s.accumulate * args.worldSize for s in schedule.stages]
     tokensDone = sum(min(max(logged - st, 0), n) * t for st, n, t in zip(starts, counts, tokensPerStep))
     tokensTotal = sum(n * t for n, t in zip(counts, tokensPerStep))
     pids = trainerPids(args.name)
@@ -102,6 +102,7 @@ def main() -> None:
     parser.add_argument("--name", default="l-core", help="run name (checkpoints/<name>)")
     parser.add_argument("--schedule", choices=SCHEDULES, default="core")
     parser.add_argument("--total-tokens", dest="totalTokens", type=int, default=None, help="if the run was started with --total-tokens")
+    parser.add_argument("--world-size", dest="worldSize", type=int, default=1, help="processes of a torchrun run")
     report(parser.parse_args())
 
 

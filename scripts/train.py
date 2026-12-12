@@ -14,6 +14,11 @@ Exit codes (the idle-runner contract): 0 when the schedule is finished, 75 after
 anything else is a failure. --resume continues from the newest checkpoint in the run directory and starts fresh if there is
 none; the settings must be the ones the run started with.
 
+Several GPUs (docs/training.md): start the same command with torchrun. Each process reads its own windows, so a step takes
+world-size times as many tokens and a run has that many fewer steps; a resume needs the same number of processes.
+
+  torchrun --standalone --nproc-per-node 8 scripts/train.py --name s-core --preset small --resume
+
 A checkpoint holds the weights, every optimizer state, the step and the RNG states. The data position is the step itself
 (scripts/hoardwyrm/loader.py), so nothing else is needed to continue.
 """
@@ -39,12 +44,13 @@ import torch.nn as nn
 from hoardwyrm.experts import coreState, expertState, loadExpertState, loadWeights
 from hoardwyrm.loader import TrainSampler
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
+from hoardwyrm.parallel import Group
 from hoardwyrm.schedule import SCHEDULES, Stage, stageSteps
 
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_INTERRUPTED = 75
 # settings newer than some checkpoints, with the value those runs used
-ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False}
+ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False, "worldSize": 1}
 ANNEAL_SETTINGS = ("annealShare", "annealFrom")  # may change on resume while annealing has not begun
 MIXTURE = {"ffnHidden": 1408, "expertFfn": 1408}  # the decided mixture recipe (CLAUDE.md)
 
@@ -144,7 +150,7 @@ class ExpertBank:
 
 def runSettings(args: argparse.Namespace) -> dict:
     """Everything that decides what the run computes; a resume must match it."""
-    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare", "qualityShare", "annealShare", "annealFrom", "adapterRank", "trainFinalNorm", "mtpHeads", "mtpWeight", "compileBlocks")
+    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare", "qualityShare", "annealShare", "annealFrom", "adapterRank", "trainFinalNorm", "mtpHeads", "mtpWeight", "compileBlocks", "worldSize")
     return {name: getattr(args, name) for name in names}
 
 
@@ -252,7 +258,7 @@ def load(path: Path) -> dict:
 
 def annealUnused(settings: dict, step: int) -> bool:
     """No step before `step` was drawn from the annealing sampler under these settings."""
-    totalSteps = sum(stageSteps(SCHEDULES[settings["schedule"]], settings["totalTokens"]))
+    totalSteps = sum(stageSteps(SCHEDULES[settings["schedule"]], settings["totalTokens"], settings["worldSize"]))
     return not settings["annealShare"] or step <= int(totalSteps * settings["annealFrom"])
 
 
@@ -301,27 +307,31 @@ def prepareStage(run: Run, args: argparse.Namespace, index: int, totalSteps: int
     return StageData(index, sampler, buildMasks(stage.seqLen, run.model.cfg.window, device), anneal, int(totalSteps * args.annealFrom))
 
 
-def trainStep(run: Run, args: argparse.Namespace, data: StageData, stage: Stage, totalSteps: int, stop: StopRequest, device: torch.device) -> dict | None:
+def trainStep(run: Run, args: argparse.Namespace, data: StageData, stage: Stage, totalSteps: int, stop: StopRequest, group: Group) -> dict | None:
     """One optimizer step. Returns None, leaving the run unchanged, when a stop was requested before all windows were done."""
     sampler = data.samplerAt(run.step)
     language = sampler.languageAt(run.step // args.languageBlock)
     if run.bank:
         run.bank.activate(run.expertByLanguage[language])
     lr = learningRate(run.step, totalSteps, args.lr)
-    for group in itertools.chain.from_iterable(optimizer.param_groups for optimizer in run.optimizers()):
-        group["lr"] = lr
+    for paramGroup in itertools.chain.from_iterable(optimizer.param_groups for optimizer in run.optimizers()):
+        paramGroup["lr"] = lr
     total = 0.0
     for micro in range(stage.accumulate):
-        if stop.requested:
+        if group.anyTrue(stop.requested):
             run.model.zero_grad(set_to_none=True)
             return None
-        tokens = torch.from_numpy(sampler.sample(run.step, micro, language)[1])[None].to(device)
+        row = group.rank * stage.accumulate + micro
+        tokens = torch.from_numpy(sampler.sample(run.step, row, language)[1])[None].to(group.device)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss = run.model(tokens[:, :-1], tokens[:, 1:], data.masks)
         (loss / stage.accumulate).backward()
         auxiliary = run.model.auxLoss.item() if run.model.cfg.mtpHeads else 0.0  # logged loss stays the next-token loss
         total += (loss.item() - auxiliary) / stage.accumulate
-    gradNorm = torch.nn.utils.clip_grad_norm_([p for p in run.model.parameters() if p.requires_grad], 1.0).item()
+    trainable = [p for p in run.model.parameters() if p.requires_grad]
+    group.averageGradients(trainable)
+    total = group.mean(total)
+    gradNorm = torch.nn.utils.clip_grad_norm_(trainable, 1.0).item()
     if not math.isfinite(total) or not math.isfinite(gradNorm):
         raise SystemExit(f"non-finite loss or gradient at step {run.step} ({total}, {gradNorm}); nothing saved")
     for optimizer in run.optimizers():
@@ -363,15 +373,17 @@ def makeProfiler(args: argparse.Namespace):
     return torch.profiler.profile(schedule=torch.profiler.schedule(wait=3, warmup=1, active=args.profile, repeat=1), on_trace_ready=write)
 
 
-def train(args: argparse.Namespace) -> int:
+def train(args: argparse.Namespace, group: Group) -> int:
     stop = StopRequest()
-    device = torch.device("cuda")
+    device = group.device
     args.runDir.mkdir(parents=True, exist_ok=True)
     run = Run(args, startingPoint(args), device)
+    group.barrier()  # every process has read the checkpoint before the first one can replace it
     schedule = SCHEDULES[args.schedule]
-    counts = stageSteps(schedule, args.totalTokens)
+    counts = stageSteps(schedule, args.totalTokens, group.worldSize)
     ends = list(itertools.accumulate(counts))
-    print(f"{sum(p.numel() for p in run.model.parameters()) / 1e6:.1f}M resident params, step {run.step} of {ends[-1]}, stage ends {ends}", flush=True)
+    if group.isMain:
+        print(f"{sum(p.numel() for p in run.model.parameters()) / 1e6:.1f}M resident params, {group.worldSize} process(es), step {run.step} of {ends[-1]}, stage ends {ends}", flush=True)
     data: StageData | None = None
     lastSave = lastLog = time.monotonic()
     sinceLog = 0
@@ -382,23 +394,25 @@ def train(args: argparse.Namespace) -> int:
                 data = prepareStage(run, args, index, ends[-1], device)
                 torch.cuda.reset_peak_memory_stats()
             stage = schedule.stages[index]
-            record = trainStep(run, args, data, stage, ends[-1], stop, device)
+            record = trainStep(run, args, data, stage, ends[-1], stop, group)
             if not record:
                 break
             if profiler:
                 profiler.step()
-            sinceLog += stage.seqLen * stage.accumulate
+            sinceLog += stage.seqLen * stage.accumulate * group.worldSize
             stop.requested |= run.step == args.stopAfter
-            if run.step % args.logEvery == 0 or run.step in ends:
+            if group.isMain and (run.step % args.logEvery == 0 or run.step in ends):
                 record["tokensPerSecond"] = sinceLog / (time.monotonic() - lastLog)
                 record["peakReservedGiB"] = torch.cuda.max_memory_reserved() / 1024**3
                 appendLog(args.runDir, record)
                 print(f"step {run.step:>8}  {record['seqLen']:>6}  {record['language']:<10}  loss {record['loss']:.3f}  {record['tokensPerSecond']:,.0f} tok/s  {record['peakReservedGiB']:.2f} GiB", flush=True)
                 lastLog, sinceLog = time.monotonic(), 0
-            if time.monotonic() - lastSave >= args.checkpointMinutes * 60 and run.step < ends[-1]:
+            if group.isMain and time.monotonic() - lastSave >= args.checkpointMinutes * 60 and run.step < ends[-1]:
                 save(run, args.runDir, args.keep)
                 lastSave = time.monotonic()
-    save(run, args.runDir, args.keep)
+    if group.isMain:
+        save(run, args.runDir, args.keep)
+    group.barrier()  # torchrun kills the others as soon as one exits non-zero, so nobody leaves while the checkpoint is written
     return 0 if run.step >= ends[-1] else EXIT_INTERRUPTED
 
 
@@ -425,6 +439,7 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--mtp-heads", dest="mtpHeads", type=int, default=0, help="extra future tokens to predict in training (not yet probed)")
     parser.add_argument("--mtp-weight", dest="mtpWeight", type=float, default=0.2)
     parser.add_argument("--compile-blocks", dest="compileBlocks", action="store_true", help="torch.compile every block (not yet probed)")
+    parser.add_argument("--backend", default="nccl", help="torch.distributed backend of a torchrun run; gloo lets two processes share one GPU (tests)")
     parser.add_argument("--profile", type=int, default=0, help="profile this many steps into <run>/profile.txt")
     parser.add_argument("--schedule", choices=SCHEDULES, default="core")
     parser.add_argument("--total-tokens", dest="totalTokens", type=int, default=None)
@@ -457,6 +472,7 @@ def parseArgs() -> argparse.Namespace:
         raise SystemExit("--train-final-norm needs --freeze-core")
     if args.mtpHeads and args.freezeCore:
         raise SystemExit("--mtp-heads belongs to the shared core, so it cannot be used with --freeze-core")
+    args.worldSize = int(os.environ.get("WORLD_SIZE", 1))
     args.totalTokens = args.totalTokens or SCHEDULES[args.schedule].totalTokens
     args.languageBlock = args.languageBlock or (50 if args.mixture else 1)
     return args
@@ -466,7 +482,10 @@ def main() -> None:
     args = parseArgs()
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is not available")
-    sys.exit(train(args))
+    group = Group(args.backend)
+    code = train(args, group)
+    group.close()
+    sys.exit(code)
 
 
 if __name__ == "__main__":

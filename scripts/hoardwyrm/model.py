@@ -4,6 +4,7 @@ Shared by scripts/memory-probe.py, scripts/train.py and scripts/eval.py. Memory 
 gradient checkpointing (optionally offloaded to CPU), chunked MLP, chunked cross-entropy, FlexAttention block masks.
 """
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import torch
@@ -92,10 +93,11 @@ class FusedRmsNorm(nn.Module):
 
 
 def chunked(fn, x: torch.Tensor, size: int) -> torch.Tensor:
-    """Apply a per-token function in sequence chunks, recomputing each in backward."""
-    if not torch.is_grad_enabled() or x.shape[1] <= size:
+    """Apply a per-token function in sequence chunks, recomputing each in backward (with gradients off, chunking only bounds the intermediates)."""
+    if x.shape[1] <= size:
         return fn(x)
-    return torch.cat([checkpoint(fn, chunk, use_reentrant=False) for chunk in x.split(size, dim=1)], dim=1)
+    run = (lambda chunk: checkpoint(fn, chunk, use_reentrant=False)) if torch.is_grad_enabled() else fn  # no recompute without gradients
+    return torch.cat([run(chunk) for chunk in x.split(size, dim=1)], dim=1)
 
 
 def buildMasks(seqLen: int, window: int, device: torch.device) -> dict:
@@ -118,25 +120,29 @@ class OffloadedCheckpoint(torch.autograd.Function):
 
     Everything runs on the current CUDA stream, so the copies are ordered with compute
     and need no extra synchronisation. The backward recomputes the layer from the CPU copy.
+    `hold()` is a context manager entered around the layer's forward and around its whole backward (recompute and gradient),
+    for weights that are only on the GPU while the layer runs (`Block.coreResident`, hoardwyrm/quant.py).
     """
 
     @staticmethod
     @torch.amp.custom_fwd(device_type="cuda")
-    def forward(ctx, fn, x):
+    def forward(ctx, fn, x, hold):
         ctx.fn = fn
+        ctx.hold = hold
         ctx.saved = torch.empty(x.shape, dtype=x.dtype, device="cpu", pin_memory=True)
         ctx.saved.copy_(x, non_blocking=True)
-        with torch.no_grad():
+        with torch.no_grad(), hold():
             return fn(x)
 
     @staticmethod
     @torch.amp.custom_bwd(device_type="cuda")
     def backward(ctx, grad):
         x = ctx.saved.to(grad.device, non_blocking=True).requires_grad_(True)
-        with torch.enable_grad():
-            out = ctx.fn(x)
-        torch.autograd.backward(out, grad)
-        return None, x.grad
+        with ctx.hold():
+            with torch.enable_grad():
+                out = ctx.fn(x)
+            torch.autograd.backward(out, grad)
+        return None, x.grad, None
 
 
 class Attention(nn.Module):
@@ -208,6 +214,7 @@ class Block(nn.Module):
         self.attn = Attention(cfg)
         self.mlp = SwiGlu(cfg.dModel, cfg.ffnHidden)
         self.experts = nn.ModuleList(Expert(cfg) for _ in range(cfg.residentExperts))
+        self.coreResident = nullcontext  # replaced by CoreStreamer.resident when the frozen core is streamed from CPU RAM
 
     def ffn(self, x, expert: int):
         """Shared MLP plus the statically routed language expert (if any are resident)."""
@@ -255,7 +262,7 @@ class Model(nn.Module):
         mask = masks[block.isGlobal]
         fn = lambda h: block(h, cos, sin, mask, expert)
         if self.cfg.offloadActivations:
-            return OffloadedCheckpoint.apply(fn, x)
+            return OffloadedCheckpoint.apply(fn, x, block.coreResident)
         if not self.cfg.checkpointing:
             return fn(x)
         return checkpoint(fn, x, use_reentrant=False)

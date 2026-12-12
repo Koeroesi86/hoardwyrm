@@ -9,6 +9,10 @@ Mean loss on held-out repositories. `--pool quality` restricts it to documents o
 (the rule of `--quality-share`, `docs/training.md`), to see whether weighting quality helps on that kind of code. Compare only
 numbers made with the same `--pool`, `--seq-len` and `--windows`.
 
+`--core-dtype fp32|bf16|int8|nf4` stores the core's linear layers in that format before evaluating (needs bitsandbytes for int8 and nf4),
+to measure what quantization costs in loss (`docs/probe-local-half.md`). The default, fp32, is the earlier behaviour. Compare only runs
+of the same checkpoint and the same `--seq-len` and `--windows`; the JSON records `coreDtype`.
+
 ## Fill-in-the-middle: `scripts/eval-fim.py`
 
 One line is removed from a file of an eval repository (from `data/packed`) and the model writes it back, given the text before

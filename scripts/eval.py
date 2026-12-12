@@ -8,6 +8,11 @@ A checkpoint trimmed by scripts/vocab-trim.py works too ("vocab" lists the kept 
 Reads the checkpoints of scripts/train.py: "config" (asdict of ModelConfig), "model" (state dict) and, for a mixture,
 "experts" ({index: expert state dict}) with "expertByLanguage" ({language: index}). The windows are the same on every run, so numbers are comparable
 as long as the shards, --seq-len and --windows are unchanged.
+
+  python scripts/eval.py --checkpoint checkpoints/l-core/step-00048987.pt --core-dtype nf4
+
+--core-dtype stores the core's linear layers as bf16, int8 or 4-bit (hoardwyrm/quant.py, needs bitsandbytes for int8 and nf4) to measure what
+that storage costs in loss; embedding, norms and experts stay as trained. A small model loses more to quantisation than a large one would.
 """
 
 import os
@@ -27,6 +32,7 @@ from hoardwyrm.experts import loadExpertState
 from hoardwyrm.generate import loadForInference
 from hoardwyrm.loader import LanguageStream, evalWindows
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
+from hoardwyrm.quant import CORE_STORAGE, convertLoadedModel
 from hoardwyrm.vocab import remapWindows
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,6 +79,7 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--languages", nargs="+", default=["go", "python", "rust", "typescript"])
     parser.add_argument("--seq-len", dest="seqLen", type=int, default=4096)
     parser.add_argument("--windows", type=int, default=64, help="eval windows per language")
+    parser.add_argument("--core-dtype", dest="coreDtype", choices=CORE_STORAGE, default="fp32", help="storage of the core's linear layers (default: as trained)")
     parser.add_argument("--pool", choices=["quality"], default=None, help="only eval documents of starred repositories with tests")
     parser.add_argument("--output", type=Path, default=None, help="JSON results path (default: results/eval-<timestamp>.json)")
     return parser.parse_args()
@@ -86,7 +93,8 @@ def main() -> None:
         raise SystemExit("--seq-len must be a multiple of 128 (FlexAttention block size)")
     device = torch.device("cuda")
     model, saved = loadModel(args)
-    model.to(device).eval()
+    convertLoadedModel(model, args.coreDtype, device)
+    model.eval()
     masks = buildMasks(args.seqLen, model.cfg.window, device)
     results = {language: evaluate(model, saved, language, masks, args, device) for language in args.languages}
     print(f"{'language':<12}{'tokens':>12}{'loss':>9}{'perplexity':>13}")
@@ -95,7 +103,7 @@ def main() -> None:
         print(f"{language:<12}{entry['tokens']:>12,}{entry['loss']:>9.3f}{entry['perplexity']:>13.2f}{note}")
     output = args.output or ROOT / "results" / f"eval-{datetime.now():%Y%m%d-%H%M%S}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "seqLen": args.seqLen, "windows": args.windows, "pool": args.pool, "languages": results}, indent=2))
+    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "coreDtype": args.coreDtype, "seqLen": args.seqLen, "windows": args.windows, "pool": args.pool, "languages": results}, indent=2))
     print(f"\nWrote {output}")
 
 

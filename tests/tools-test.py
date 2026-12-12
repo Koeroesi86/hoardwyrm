@@ -4,7 +4,9 @@ import argparse
 import importlib.util
 import sys
 import unittest
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from unittest import mock
 
 import torch
 import torch.nn.functional as F
@@ -396,6 +398,32 @@ class DecodeTest(unittest.TestCase):
     def testCachedLogitsMatchWithAnExpertAndAdapters(self):
         self.check(self.model(nExperts=2, residentExperts=1, expertFfn=64, adapterRank=4))
 
+    def testChunkedPromptPassMatchesTheWholePromptPassAndLeavesTheSameCache(self):
+        from hoardwyrm.decode import KvCache, paddedLength, prefill, prefillChunked, prefillMasks, step
+        from hoardwyrm.model import buildRope
+
+        model = self.model(nExperts=2, residentExperts=1, expertFfn=64, adapterRank=4)
+        torch.manual_seed(3)
+        ids = torch.randint(0, model.cfg.vocabSize, (600,)).tolist()
+        prompt, chunk, device = ids[:500], 256, torch.device("cpu")  # window 128: the ring wraps within a chunk
+        wholeCache, chunkedCache = KvCache(model.cfg, 1024, device), KvCache(model.cfg, 600, device)
+        wholeRope = buildRope(1024, model.cfg.headDim, model.cfg.ropeBase, device)
+        chunkedRope = buildRope(max(600, paddedLength(500, chunk)), model.cfg.headDim, model.cfg.ropeBase, device)
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            whole = [prefill(model, wholeCache, prompt, prefillMasks(1024, model.cfg.window, device), wholeRope)]
+            chunked = [prefillChunked(model, chunkedCache, prompt, chunk, chunkedRope)]
+            whole += [step(model, wholeCache, ids[p], p, wholeRope) for p in range(500, 530)]
+            chunked += [step(model, chunkedCache, ids[p], p, chunkedRope) for p in range(500, 530)]
+        self.assertLess((torch.stack(whole) - torch.stack(chunked)).abs().max().item(), 0.05)
+        self.assertGreater(torch.stack(whole).std().item(), 0.0)
+
+    def testGenerateRunsALongPromptInChunks(self):
+        from hoardwyrm.decode import generate
+
+        model = self.model()
+        prompt = torch.randint(0, model.cfg.vocabSize, (700,)).tolist()
+        self.assertEqual(len(generate(model, prompt, 760, 20, lambda new: False, chunk=256)), 20)  # exact agreement with chunk=0 is not asserted: bf16 near-ties can flip a token
+
     def testCacheSizesAreAWindowForSlidingLayersAndEverythingForGlobalOnes(self):
         from hoardwyrm.decode import KvCache
 
@@ -725,6 +753,158 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(buildPrompt(encoder, [Source("b.py", "y = 2\n" * 50)], "a.py", "x = 1\n", None, tight), plain)
         with self.assertRaises(ValueError):
             buildPrompt(encoder, [], "a.py", "x = 1\n", None, tight - 1)
+
+
+class ChunkedTest(unittest.TestCase):
+    def test_chunks_match_one_pass_with_and_without_gradients(self):
+        from hoardwyrm.model import chunked
+
+        x = torch.randn(1, 10, 4, requires_grad=True)
+        fn = lambda h: h * 2 + 1
+        with torch.no_grad():
+            self.assertTrue(torch.equal(chunked(fn, x, 3), fn(x)))
+        self.assertTrue(torch.equal(chunked(fn, x, 3), fn(x)))
+
+
+class CoreStreamingTest(unittest.TestCase):
+    """--stream-core of memory-probe.py (hoardwyrm/quant.py): which layers are streamed, when they move, and that OffloadedCheckpoint holds them for the backward."""
+
+    def buildFrozen(self):
+        from hoardwyrm.quant import buildCoreModel
+
+        cfg = replace(ModelConfig(**PRESETS["tiny"]), freezeCore=True, nExperts=2, residentExperts=1)
+        model, _ = buildCoreModel(cfg, torch.device("cpu"), "bf16", 0)
+        loadScript("memory-probe").freezeCore(model)
+        return model
+
+    def test_only_frozen_core_layers_are_streamed_never_experts(self):
+        from hoardwyrm.quant import isStreamed
+
+        model = self.buildFrozen()
+        with mock.patch("hoardwyrm.quant.STREAM_MIN_PARAMS", 1000):  # the tiny model's norms (32 or 128 weights) stay out, its linears (16k and more) go in
+            streamed = {name for name, module in model.blocks[0].named_modules() if isStreamed(name, module)}
+        self.assertEqual(streamed, {"attn.q", "attn.kv", "attn.o", "mlp.gateUp", "mlp.down"})  # the experts train, so they are out by requires_grad as well as by name
+        model.blocks[0].attn.q.weight.requires_grad = True
+        with mock.patch("hoardwyrm.quant.STREAM_MIN_PARAMS", 1000):
+            self.assertFalse(isStreamed("attn.q", model.blocks[0].attn.q))  # a trainable layer is never streamed
+
+    def test_streamed_layers_come_in_for_the_block_and_go_out_in_order(self):
+        from hoardwyrm.quant import CoreStreamer
+
+        class Stub(torch.nn.Module):
+            def __init__(self, log: list, name: str):
+                super().__init__()
+                self.log, self.label = log, name
+
+            def to(self, device, *args, **kwargs):
+                self.log.append((self.label, str(device)))
+                return self
+
+        log: list = []
+        streamer = CoreStreamer(torch.nn.Module(), torch.device("cpu"))
+        streamer.modules = [Stub(log, "a"), Stub(log, "b")]
+        with streamer.resident():
+            log.append(("run", ""))
+        with self.assertRaises(RuntimeError), streamer.resident():
+            raise RuntimeError  # the weights go back out even when the block fails
+        self.assertEqual(log, [("a", "cpu"), ("b", "cpu"), ("run", ""), ("a", "cpu"), ("b", "cpu"), ("a", "cpu"), ("b", "cpu"), ("a", "cpu"), ("b", "cpu")])
+
+    def test_streaming_wires_every_block_to_its_own_streamer(self):
+        from hoardwyrm.quant import streamCore
+
+        model = self.buildFrozen()
+        self.assertTrue(all(block.coreResident is nullcontext for block in model.blocks))  # off unless asked for
+        with mock.patch("hoardwyrm.quant.STREAM_MIN_PARAMS", 1000):
+            count = streamCore(model, torch.device("cpu"))
+        self.assertEqual(count, 5 * model.cfg.nLayers)
+        self.assertEqual(len({id(block.coreResident.__self__) for block in model.blocks}), model.cfg.nLayers)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "OffloadedCheckpoint pins CPU memory, which needs CUDA")
+    def test_offloaded_checkpoint_holds_the_layer_for_forward_and_backward(self):
+        from hoardwyrm.model import OffloadedCheckpoint
+
+        events: list[str] = []
+
+        @contextmanager
+        def hold():
+            events.append("in")
+            try:
+                yield
+            finally:
+                events.append("out")
+
+        weight = torch.randn(8, 8, device="cuda")
+        x = torch.randn(4, 8, device="cuda", requires_grad=True)
+        fn = lambda h: torch.tanh(h @ weight)
+        OffloadedCheckpoint.apply(fn, x, hold).sum().backward()
+        self.assertEqual(events, ["in", "out", "in", "out"])  # once for the forward, once for the recompute and gradient
+        reference = x.detach().clone().requires_grad_(True)
+        fn(reference).sum().backward()
+        self.assertTrue(torch.allclose(x.grad, reference.grad))
+
+
+class CoreStorageTest(unittest.TestCase):
+    """The frozen-core options of memory-probe.py (hoardwyrm/quant.py); int8 and nf4 need bitsandbytes and a GPU, so only the layout is checked here."""
+
+    def build(self, rank: int):
+        from hoardwyrm.quant import buildCoreModel
+
+        cfg = replace(ModelConfig(**PRESETS["tiny"]), freezeCore=True)
+        return buildCoreModel(cfg, torch.device("cpu"), "bf16", rank)
+
+    def test_lora_wraps_every_core_linear_and_only_it_trains(self):
+        from hoardwyrm.quant import LoraLinear
+
+        rank = 4
+        model, logicalParams = self.build(rank)
+        probe = loadScript("memory-probe")
+        probe.freezeCore(model)
+        wrapped = [m for m in model.modules() if isinstance(m, LoraLinear)]
+        self.assertEqual(len(wrapped), 5 * model.cfg.nLayers)  # q, kv, o, gateUp, down
+        trainable = {name for name, p in model.named_parameters() if p.requires_grad}
+        self.assertTrue(all(".lora" in name for name in trainable))
+        self.assertEqual(sum(p.numel() for p in model.parameters() if p.requires_grad), sum(rank * (m.loraDown.in_features + m.loraUp.out_features) for m in wrapped))
+        self.assertGreater(logicalParams, 0)
+
+    def test_lora_starts_as_identity(self):
+        model, _ = self.build(4)
+        x = torch.randn(2, 3, model.cfg.dModel, dtype=torch.bfloat16)
+        layer = model.blocks[0].attn.q
+        with torch.autocast("cpu", dtype=torch.bfloat16):  # as in training: fp32 adapters over a bf16 core
+            self.assertTrue(torch.equal(layer(x), layer.base(x)))
+
+    def test_converting_a_loaded_model_changes_only_the_core_linears(self):
+        from hoardwyrm.model import buildMasks
+        from hoardwyrm.quant import convertLoadedModel
+
+        torch.manual_seed(0)
+        cfg = replace(ModelConfig(**PRESETS["tiny"]), checkpointing=False, nExperts=2, residentExperts=1)
+        model = Model(cfg).eval()
+        ids = torch.randint(0, cfg.vocabSize, (1, 128))
+        masks = buildMasks(128, cfg.window, torch.device("cpu"))
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            before = model.encode(ids, masks).float()
+        convertLoadedModel(model, "bf16", torch.device("cpu"))
+        block = model.blocks[0]
+        self.assertEqual({block.attn.q.weight.dtype, block.attn.o.weight.dtype, block.mlp.down.weight.dtype}, {torch.bfloat16})
+        self.assertEqual(model.embed.weight.dtype, torch.float32)  # the embedding keeps its dtype
+        self.assertEqual(block.experts[0].down.weight.dtype, torch.float32)  # so do the experts
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            after = model.encode(ids, masks).float()
+        self.assertLess((before - after).abs().max().item(), 0.05)  # bf16 storage barely moves the output
+
+    def test_fp32_storage_changes_nothing_but_the_device(self):
+        from hoardwyrm.quant import convertLoadedModel
+
+        model = Model(replace(ModelConfig(**PRESETS["tiny"]), checkpointing=False))
+        before = {name: (p.dtype, p.detach().clone()) for name, p in model.named_parameters()}
+        convertLoadedModel(model, "fp32", torch.device("cpu"))
+        self.assertTrue(all(p.dtype == before[name][0] and torch.equal(p, before[name][1]) for name, p in model.named_parameters()))
+
+    def test_without_lora_the_core_is_unchanged_and_bf16(self):
+        model, logicalParams = self.build(0)
+        self.assertEqual(logicalParams, sum(p.numel() for p in model.parameters()))
+        self.assertEqual(model.blocks[0].attn.q.weight.dtype, torch.bfloat16)
 
 
 if __name__ == "__main__":

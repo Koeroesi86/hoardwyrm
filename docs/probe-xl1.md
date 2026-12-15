@@ -20,12 +20,28 @@ background: `docs/probe-local-half.md`; the 3B-shaped nf4 rows are run 13 in `do
 | 4096 | 3.32 | 3.50 | 1.36 | 3008 | 92.4 | 0.4 |
 | 32768 | 4.60 | 4.75 | 21.41 | 1531 | 181.5 | 3.0 |
 | 65536 | 5.85 | 6.17 | 54.21 | 1209 | 229.8 | 6.0 |
-| 131072 | not run | | | | | 12.0 |
+| 131072 | OOM | | | | | 12.0 |
 
 The core takes 2.32 GiB on the GPU after loading. Expert swap (GPU to RAM and back, weights only): 0.26 to 0.29 s.
 
-128k was not run: its offloaded activations are 12.0 GiB of pinned RAM, which with the model built on the CPU first does not leave the
-8 GB spare the machine needs (about 18 GB was available). It needs a run with other programs closed and a RAM cap that leaves the machine room; ask before running it.
+128k ran out of GPU memory (run with `l-core` stopped, a 16 GB RAM cap and one length per process; the allocator reported 16 MB
+free of 7.7 GiB). The run died before reporting a peak. Reserved memory grew 1.42 GiB from 32k to 64k, so a linear extrapolation gives
+about 9 GiB at 128k, which is an estimate, not a measurement. Expert training for the 1B core on this machine therefore stops at 64k.
+Variants tried at 128k (one process each, `l-core` stopped, 16 GB RAM cap, all with `--offload-activations` and the frozen core):
+
+| Variant | Result |
+|---|---|
+| bf16 core (above) | OOM |
+| `--core-dtype int8` (core 1.42 GiB instead of 2.32) | OOM |
+| `--global-every 8` (3 global layers instead of 6) | OOM |
+| `--stream-core` (core in CPU RAM) | killed by the 16 GB RAM cap (exit 137) |
+| int8 + `--mlp-chunk 2048 --loss-chunk 1024 --freeze-embeddings` | OOM |
+
+`--peak-report` on a 4-layer model (same width) at 128k shows 6.10 GiB live at the peak, during a block's backward pass: about 5.5 GiB
+of it are full-width tensors (0.5 GiB each, `131072 x 2048` in bf16) and gradient buffers that do not depend on depth. Adding the other
+20 layers' core weights (about 1.8 GiB) gives about 7.9 GiB, just over the 7.7 GiB card (estimate). That is why fewer global layers and
+smaller chunks do not help, and why int8 alone is not enough. What remains untried: a narrower model (d_model below 2048), recomputing
+more inside the block, or a RAM cap above 16 GB for `--stream-core`. Expert training for the 1B core on this machine therefore stops at 64k.
 
 ## Decoding: bf16 core, bf16 KV cache
 
@@ -46,9 +62,9 @@ The probe built the core without experts (1,036M parameters, 1.93 GiB), so a rea
 ## Conclusions
 
 - Expert training with a bf16 core fits to 64k with 1.5 GiB of headroom. The 3B-shaped nf4 core (run 13) fit 32k at 6.58 GiB and ran out
-  of memory at 64k. 128k is untested for 1B (RAM, above).
+  of memory at 64k. 128k expert training does not fit for 1B (OOM, above).
 - Decoding at 128k needs 4.13 GiB reserved, well inside 8 GB, with no quantization. Prompt processing at 128k takes 29 s.
 - Steps are slower per token than the 169M core's (26 h per 1B tokens at 4k, run 5/11): 92 h at 4k, 182 h at 32k, 230 h at 64k.
   Specialist budgets (300M tokens in the `specialist` schedule) would be about 28 h at 4k and about 55 h to 70 h at the longer lengths.
-- Not measured: quality, 128k expert training, a mixture decode with the expert resident, throttled clocks, and full training of the
+- Not measured: quality, 128k expert training with a smaller footprint, a mixture decode with the expert resident, throttled clocks, and full training of the
   core (the 1B core does not fit locally, `docs/training.md`).

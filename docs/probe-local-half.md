@@ -108,6 +108,8 @@ Runs to make, same shape as row 3 with `--seq-lens 4096 32768 65536 --offload-ac
 Adopt one only if it adds a row that fits (32k within 6.5 GiB reserved, or 64k at all) and its step time is acceptable; otherwise record the
 result and drop it.
 
+The same probe for a 1B core with a bf16 core (no quantization) is in `docs/probe-xl1.md`.
+
 ## Run matrix
 
 Sequence lengths 4096, 32768, 65536, 131072 (the probe stops a variant at its first OOM). Order, cheapest to most informative:

@@ -93,7 +93,7 @@ have no solutions). On 2026-12-08 all 164 passed on the training laptop. The Mul
 `stop_tokens`) exist in the TypeScript, Go and Rust files (checked 2026-12-08).
 
 Generated code only runs inside bubblewrap (`scripts/hoardwyrm/sandbox.py`): no network, no home directory, a private `/tmp`,
-a time limit. There is no memory limit. Toolchains outside `/usr` are passed with `--toolchain`. `run` first checks a trivial
+a time limit, and a 4 GiB data limit per process (added 2026-12-16 after a generated program took 8.7 GiB). The limit is per process, so a program that starts many can still use more. Toolchains outside `/usr` are passed with `--toolchain`. `run` first checks a trivial
 program per language, so a missing toolchain stops it instead of counting as failures.
 
 ## Generation speed
@@ -278,3 +278,206 @@ can read `return x` (50%), so the "copy" row is a habit of asserts, not reading.
 other rows, most for `index` (the answer is written in the body), shows it takes something from the code, but not enough to
 get an answer right. Bug spotting is well above chance but almost the same without the file, so it mostly knows which
 operator is usual. Rust is the one gap (12 points, 6 of 50 tasks), too few tasks to rely on.
+
+## Core run finished, step 89,493 (2026-12-16)
+
+`l-core` (large mixture, 3B training tokens: 4k, 32k and 128k stages), laptop GPU at a 1000 MHz clock cap, trainer stopped.
+`checkpoints/l-core/step-00089493.pt`, default settings unless stated, on `data/shards` and `data/packed`. Logs:
+`results/core-final/`; JSON: `results/*-20261216-*.json`.
+
+Two runs were killed for lack of memory and the missing parts rerun. The first kill (repo completion) was a system-wide
+shortage with other programs open. The second (pass@1) was a generated program that took 8.7 GiB; the sandbox now limits data
+to 4 GiB per process.
+
+### Held-out loss
+
+4k uses 64 windows per language, 32k 16 and 128k 4. Each length reads different documents, so do not compare lengths, and the
+128k rows rest on very few windows.
+
+4k:
+
+```
+language          tokens     loss   perplexity
+go               262,144    0.964         2.62
+python           262,144    1.282         3.60
+rust             262,144    0.886         2.42
+typescript       262,144    1.105         3.02
+```
+
+32k:
+
+```
+language          tokens     loss   perplexity
+go               524,288    0.805         2.24
+python           524,288    0.992         2.70
+rust             524,288    0.976         2.65
+typescript       524,288    0.872         2.39
+```
+
+128k:
+
+```
+language          tokens     loss   perplexity
+go               524,288    0.612         1.84
+python           524,288    1.195         3.30
+rust             524,288    0.792         2.21
+typescript       524,288    0.662         1.94
+```
+
+4k loss from step 32,652: go 1.132 to 0.964, python 1.520 to 1.282, rust 1.079 to 0.886, typescript 1.248 to 1.105.
+
+### Long-context retrieval
+
+4k:
+
+```
+python   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+4096           0% / 2.58     70% / 0.41     50% / 0.44     80% / 0.35     80% / 0.33    100% / 0.18
+
+typescript   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+4096           0% / 3.15     70% / 0.22     70% / 0.25    100% / 0.21     80% / 0.25     30% / 0.28
+
+go   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+4096           0% / 2.61    100% / 0.11     90% / 0.16     90% / 0.17     90% / 0.17     90% / 0.14
+
+rust   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+4096           0% / 2.58     20% / 0.82     40% / 0.74     60% / 0.63     60% / 0.53     90% / 0.29
+```
+
+32k:
+
+```
+python   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+32768          0% / 2.64      0% / 2.39      0% / 1.79      0% / 1.35      0% / 1.03     80% / 0.23
+
+typescript   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+32768          0% / 3.10      0% / 2.46      0% / 1.55     10% / 0.99     10% / 0.81     30% / 0.34
+
+go   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+32768          0% / 2.75      0% / 2.26      0% / 1.24     30% / 0.70     50% / 0.43    100% / 0.11
+
+rust   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+32768          0% / 2.57      0% / 2.49      0% / 2.23      0% / 1.91      0% / 1.54     90% / 0.26
+```
+
+128k:
+
+```
+python   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+131072         0% / 2.65      0% / 2.65      0% / 2.65      0% / 2.62      0% / 2.37     60% / 0.27
+
+typescript   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+131072         0% / 3.23      0% / 3.23      0% / 3.22      0% / 3.17      0% / 2.69     30% / 0.35
+
+go   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+131072         0% / 2.75      0% / 2.75      0% / 2.74      0% / 2.71      0% / 2.34    100% / 0.12
+
+rust   (exact match / loss in nats; the control has no hidden file)
+length          control       depth 0    depth 0.25     depth 0.5    depth 0.75       depth 1
+131072         0% / 2.55      0% / 2.56      0% / 2.55      0% / 2.54      0% / 2.41     80% / 0.28
+```
+
+At 4k the fact is used at every depth. At 32k it is used weakly far back. At 128k only a fact right before the question is
+copied; at depth 0.5 and lower the loss is within 0.1 nats of the control. The 128k stage was 3% of the tokens and 3 of 12
+layers are global; this eval cannot tell which of the two limits it.
+
+### Fill-in-the-middle
+
+```
+language       tasks    exact     loss
+go               200    27.5%    0.896
+python           199    13.1%    1.340
+rust             199    21.1%    1.020
+typescript       200    15.5%    1.078
+```
+
+Exact match from step 32,652: go 16.5% to 27.5%, python 6.5% to 13.1%, rust 9.0% to 21.1%, typescript 8.5% to 15.5%.
+
+### Repository-level completion
+
+```
+go   (exact match / loss in nats)
+length  context     prompt      all                cross-file
+4096    none           429    100   8.0% / 1.23      96   8.3% / 1.23
+4096    repo         2,755    100  12.0% / 1.00      96  12.5% / 0.98
+4096    foreign      2,672    100   8.0% / 1.25      96   8.3% / 1.25
+32768   none           431    100   8.0% / 1.23      96   8.3% / 1.23
+32768   repo         7,868    100  12.0% / 0.92      96  12.5% / 0.90
+32768   foreign      6,412    100   8.0% / 1.25      96   8.3% / 1.25
+
+python   (exact match / loss in nats)
+length  context     prompt      all                cross-file
+4096    none           458     98   0.0% / 1.88      91   0.0% / 1.93
+4096    repo         2,700     98   0.0% / 1.63      91   0.0% / 1.66
+4096    foreign      2,609     98   0.0% / 1.91      91   0.0% / 1.96
+32768   none           512     98   0.0% / 1.87      91   0.0% / 1.92
+32768   repo         6,906     98   0.0% / 1.58      91   0.0% / 1.61
+32768   foreign      6,070     98   0.0% / 1.90      91   0.0% / 1.95
+
+rust   (exact match / loss in nats)
+length  context     prompt      all                cross-file
+4096    none           572    100   1.0% / 1.74      97   1.0% / 1.75
+4096    repo         2,845    100   2.0% / 1.50      97   2.1% / 1.50
+4096    foreign      2,724    100   1.0% / 1.78      97   1.0% / 1.78
+32768   none           632    100   1.0% / 1.74      97   1.0% / 1.74
+32768   repo        10,206    100   2.0% / 1.41      97   2.1% / 1.40
+32768   foreign      8,939    100   1.0% / 1.78      97   1.0% / 1.78
+
+typescript   (exact match / loss in nats)
+length  context     prompt      all                cross-file
+4096    none           318    100   2.0% / 1.79      93   1.1% / 1.85
+4096    repo         2,559    100   4.0% / 1.43      93   3.2% / 1.47
+4096    foreign      2,478    100   2.0% / 1.85      93   1.1% / 1.91
+32768   none           539    100   2.0% / 1.80      93   1.1% / 1.85
+32768   repo         6,230    100   5.0% / 1.40      93   4.3% / 1.44
+32768   foreign      5,158    100   1.0% / 1.84      93   0.0% / 1.90
+```
+
+Repository files lower the line loss in every language and foreign files do not. Unlike earlier runs, the 32768 setting is at
+least as good as 4096 everywhere.
+
+### pass@1
+
+```
+python         164 tasks   pass@1 0.0%
+typescript     159 tasks   pass@1 2.5%
+rust           156 tasks   pass@1 1.9%
+```
+
+Step 32,652: python 0.0%, typescript 1.3%, rust 0.0%. Go is not installed. This run is the first with the sandbox data limit.
+
+### Reasoning probes
+
+```
+output copy     exact  90.0% (hidden  98.0%)   loss  0.470 (hidden  0.456)
+output add      exact   0.0% (hidden   0.0%)   loss  1.550 (hidden  1.692)
+output chain    exact   2.0% (hidden   2.0%)   loss  1.594 (hidden  1.699)
+output branch   exact   2.0% (hidden   0.0%)   loss  1.384 (hidden  1.589)
+output loop     exact   0.0% (hidden   0.0%)   loss  1.458 (hidden  1.587)
+output index    exact   4.0% (hidden   0.0%)   loss  1.123 (hidden  2.104)
+bug    go           50 tasks   with file  94.0%   line only  92.0%
+bug    python       50 tasks   with file  86.0%   line only  78.0%
+bug    rust         50 tasks   with file  76.0%   line only  68.0%
+bug    typescript   50 tasks   with file  94.0%   line only  92.0%
+```
+
+Run on the GPU with `--tasks 50 --seq-len 512` (step 44,699 ran on the CPU). The model still does not compute results. Copying
+rose from 50% to 90% exact. Bug spotting with the file, against step 44,699: go 92% to 94%, python 74% to 86%, typescript 90%
+to 94%, rust 86% to 76% (50 tasks per row, so small differences are noise).
+
+### Conclusion
+
+Loss, line completion and use of nearby and repository context improved. Solving tasks did not move in a meaningful way, and the
+model cannot yet use facts far back in a 128k window. `l-core-v2` uses the `core-context` schedule (more 32k and 128k tokens)
+to test whether more practice helps.

@@ -1,7 +1,7 @@
-"""Run generated programs under bubblewrap: no network, no access to the home directory, a private /tmp, a time limit.
+"""Run generated programs under bubblewrap: no network, no access to the home directory, a private /tmp, a time and memory limit.
 
-Model output is untrusted code, so there is deliberately no way to run it without the sandbox. Memory use is not limited
-(node and go reserve large address ranges), only the size of /tmp. Adding a language means adding one entry to RUNNERS.
+Model output is untrusted code, so there is deliberately no way to run it without the sandbox. Memory is limited per
+process with RLIMIT_DATA, not RLIMIT_AS, because node and go reserve large address ranges. Adding a language means adding one entry to RUNNERS.
 """
 
 import resource
@@ -13,6 +13,7 @@ from pathlib import Path
 
 TIMEOUT_SECONDS = 20
 TMP_BYTES = 512 * 1024 * 1024
+MEMORY_BYTES = 4 * 1024 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ def sandboxCommand(workDir: Path, command: str, toolchains: list[Path]) -> list[
 def limitResources() -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (TIMEOUT_SECONDS, TIMEOUT_SECONDS))
     resource.setrlimit(resource.RLIMIT_FSIZE, (TMP_BYTES, TMP_BYTES))
+    resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_BYTES, MEMORY_BYTES))
 
 
 def finishes(command: list[str]) -> bool:

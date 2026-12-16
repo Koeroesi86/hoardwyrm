@@ -26,6 +26,8 @@ SCHEDULES = {
     # the stage shares are a first estimate, not tuned
     "core": Schedule(3_000_000_000, CORE_STAGES),
     "core-long": Schedule(6_000_000_000, CORE_STAGES),
+    # a further round on a finished core (--init-from) with more long-context practice; budget, rate and shares are guesses
+    "core-context": Schedule(600_000_000, (Stage(4096, 8, 0.60, checkpointing=False), Stage(32768, 1, 0.30, 0.25), Stage(131072, 1, 0.10, 0.25, True)), 1e-4),
     # one language, continued from a core checkpoint (--init-from); budget, rate and shares are guesses
     "specialist": Schedule(300_000_000, (Stage(4096, 8, 0.70, checkpointing=False), Stage(32768, 1, 0.25, 0.25), Stage(131072, 1, 0.05, 0.25, True)), 1e-4, 0.3),
     "memory": Schedule(262_144, (Stage(131072, 1, 1.0, 0.25, True),)),  # two steps at 128k, to read the peak memory

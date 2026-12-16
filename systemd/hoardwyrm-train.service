@@ -1,4 +1,4 @@
-# User service: trains only while the laptop is idle. Install: see README.md (Background training).
+# User service: trains only while the laptop is idle. Install: see docs/background-training.md.
 [Unit]
 Description=Hoardwyrm training while the laptop is idle
 

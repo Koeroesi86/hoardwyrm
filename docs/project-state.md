@@ -1,0 +1,32 @@
+# Project state and decisions
+
+## Current state
+
+- Done: probe validated on the GPU; base preset (98M) fits 128k at 6.4 GiB reserved with a bf16 residual stream (see `docs/probe-results.md`), README, CLAUDE.md.
+- Probe also supports a language-expert mixture (`--experts N --expert-ffn M --resident-experts K --freeze-core --ffn-hidden W`); systems cost measured, quality untested. DECISION: the bigger model is the expert mixture with exactly one expert resident at a time; the small model stays dense per-language. Do not design for several experts resident together. Scale by adding or widening experts, not the resident core.
+- 128k fits comfortably for the `large` mixture after fused bf16 RMSNorm+RoPE and `--offload-activations`: 4.84 GiB reserved training everything, 4.09 training one expert (docs/probe-results.md run 8). Global layers cost compute not memory (3: 71 h per 1B tokens at 128k, 4: 81, 6: 110, 12: 189; run 9). Default stays 4-6 global layers pending a long-context eval. Tokenizer done (`tokenizer/`, `docs/tokenizer.md`; languages TypeScript, Python, Rust, Go, 12 spare language tags). Next: roadmap step 2 (data pipeline; full plan in `docs/plan.md`); source recommendation in `docs/data-sources.md` (Stack v1 dedup, needs the user's Hugging Face token and terms acceptance).
+
+## Decision: laptop models are proofs of concept (user, 2026-12-11)
+
+The 98M/169M models trained here are proofs of concept for the pipeline, evals and specialization flow, until quality is
+acceptable. A 3B core cannot be pretrained on this laptop (probes: a 399M dense core already fails 128k and a 595M core fits
+only 4k; docs/probe-results.md run 12), so the 3B pretrain is planned on rented GPUs, then specialization and use
+continue locally from its checkpoint. The "fits on 8GB" rule applies to anything that runs locally (specialization,
+inference); it is open how a 3B core fits there (quantized frozen core, adapters), which needs a probe before it is adopted.
+
+## Decision: training recipe for the mixture
+
+- Resident core: `large` preset (169M), 12 layers, 3 global. Experts: 8 max to start (one per language or per group of related languages, tags map to experts; see `docs/plan.md` design rule), expert ffn 1408, shared ffn 1408, `--offload-activations` at long context.
+- Phase A, core pretraining: shared core plus experts trained jointly on all languages (full-train memory is 4.84 GiB reserved at 128k). Keep most tokens at 4k-64k, which fits comfortably. The 128k stage fits (4.84 GiB reserved with offload and fused norm/RoPE).
+- Phase B, expert training: one language at a time with the core frozen (`--freeze-core`, 6.5 GiB reserved at 128k). Only one expert is resident; others live on disk.
+- Open issue: a frozen core means experts cannot improve attention or embeddings, so core quality bounds every specialist.
+
+## Task backlog (in order)
+
+1. Run `python scripts/memory-probe.py`; fix any script issues; record results.
+2. If 128k does not fit: try `--preset small`, fewer layers, CPU offload of checkpoints, or fewer global layers; re-measure.
+3. (done) Tokenizer: `scripts/tokenizer.py train|report`.
+4. Data pipeline: filter, dedup, shard by language, repo packing, FIM.
+5. Training script with curriculum and resume; smoke-test on a tiny dataset.
+6. Eval harness (per-language perplexity first, then pass@1 and long-context tests).
+7. Specialization script: continued pretraining per language plus vocab trimming.

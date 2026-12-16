@@ -45,7 +45,7 @@ Prerequisite: step 2 loader (can start in parallel using the 10k-file sample).
 4. LR schedule (warmup, cosine or WSD), grad clipping, `--freeze-core`, expert selection by language tag [me].
 5. Logging: loss, tokens/s, VRAM, loss by position bucket, GPU temperature [me].
 6. Thermal safety: log clocks and temperature, sleep between steps above a threshold (for example 80 C), since the laptop GPU may throttle [me].
-7. Follow the idle-runner contract (README, Background training): checkpoint and exit 75 on SIGTERM, exit 0 only when finished, resume from the latest checkpoint [me].
+7. Follow the idle-runner contract (`docs/background-training.md`): checkpoint and exit 75 on SIGTERM, exit 0 only when finished, resume from the latest checkpoint [me].
 8. Pick `GPU_CLOCK_LIMIT`: measure speed and temperature at 3 or 4 caps with the probe, then set it in `.env` [you, sudoers rule and the value; me, the measurements].
 9. (screen-off detection verified, `docs/training.md`) Install the service [you start it, me the check].
 

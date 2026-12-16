@@ -2,7 +2,7 @@
 # Lowers the NVIDIA GPU power limit and/or caps its clock while model training runs, and puts the old state back.
 # usage: gpu-power.sh on|off|status
 # GPU_POWER_LIMIT (whole watts) and GPU_CLOCK_LIMIT (MHz) come from the environment or from `.env` in the repository root; empty means off.
-# A laptop GPU often locks the power limit (firmware) but accepts a clock cap. See README.md (Background training).
+# A laptop GPU often locks the power limit (firmware) but accepts a clock cap. See docs/background-training.md.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

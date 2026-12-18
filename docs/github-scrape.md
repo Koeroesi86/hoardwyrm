@@ -65,3 +65,28 @@ and all 248 were visited within the time limit. 26 were skipped for their licens
 - The records take 675 MB in `data/github/`. Counts are before `import`, which keeps at most 500 commits per repository
   and drops duplicates, so the imported total will be lower.
 - The five repositories of the first run were not rescanned past their 400 commits unless new commits had been pushed.
+
+## Import and v3 build (2026-12-18)
+
+    scripts/py.sh scripts/data-github.py import
+    export HOARDWYRM_BUILD=v3 HOST_MEMORY_MAX=16G
+    scripts/py.sh scripts/data-dedup.py run --workers 4
+    scripts/py.sh scripts/data-pack.py run --workers 4
+    scripts/py.sh scripts/data-tokenize.py run --workers 2
+    scripts/py.sh scripts/contamination-check.py run
+    scripts/py.sh scripts/contamination-check.py report
+
+`import` kept 55,755 commits (at most 500 per repository), and dedup dropped none of them. The build took 2 hours 55
+minutes including the contamination check, and takes 122 GB in `data/v3/`. `data/shards` and `data/v2` were not touched.
+
+| language | imported commits | v2 train tokens | v3 train tokens | added |
+|---|---|---|---|---|
+| go | 19,127 | 5,750,375,923 | 5,819,539,582 | 69.2M (1.2%) |
+| python | 9,606 | 16,332,405,242 | 16,363,880,296 | 31.5M (0.19%) |
+| rust | 15,360 | 3,153,942,493 | 3,207,084,691 | 53.1M (1.7%) |
+| typescript | 11,662 | 7,099,850,162 | 7,135,801,408 | 36.0M (0.51%) |
+| total | 55,755 | 32,336,573,820 | 32,526,305,977 | 189.7M (0.59%) |
+
+Eval tokens are the same as in v2 (the commits are train only). The train split has 55,755 more files than v2, the number
+of imported commits. Benchmark overlap is in [contamination.md](contamination.md). Nothing has been trained on v3, so the
+effect of the data is not measured.

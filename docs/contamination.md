@@ -71,3 +71,20 @@ New against the old build:
   the task whose prompt already matched in the old build.
 
 The data is kept as built. The MBPP advice above applies to v2 too.
+
+## v3 build (2026-12-18)
+
+v2 plus the GitHub commits ([github-scrape.md](github-scrape.md)).
+
+```
+HOARDWYRM_BUILD=v3 scripts/py.sh scripts/contamination-check.py run      # 8 workers, about 10 minutes
+```
+
+30,596,396 train files from all 374 shards of `data/v3/deduped`; 41,900 share at least one 13-gram with a task (v2:
+30,540,641 files, 41,898). The number of tasks found at 20% and at 50% is the same as in v2 for every benchmark.
+
+The only difference in the report: BigCodeBench has 2 more files and 1 more task with any match (272 tasks, 37,796 files).
+The two files are commits of one Python file in `Shubhamsaboo/awesome-llm-apps`, each holding 4 of the 640 13-grams of task
+218, a check for missing pandas columns. The other GitHub files match no task.
+
+The data is kept as built. The MBPP advice above applies to v3 too.

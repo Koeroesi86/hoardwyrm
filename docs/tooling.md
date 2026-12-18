@@ -1,6 +1,6 @@
 # Tooling notes: code layout, scripts and their rules
 
-- Checks: `scripts/check.sh` (`scripts/check.py`) runs every `tests/*-test.py` on CPU plus repository checks (CLAUDE.md size, missing references, tracked weights). `scripts/py.sh` runs project Python on the host with an 8G RAM cap (`HOST_MEMORY_MAX`). Claude Code hooks are in `.claude/hooks/`, project settings in `.claude/settings.json`.
+- Checks: `scripts/check.sh` (`scripts/check.py`) runs every `tests/*-test.py` on CPU plus repository checks (CLAUDE.md size, missing references, tracked weights). `scripts/py.sh` runs project Python on the host with an 8G RAM cap (`HOST_MEMORY_MAX`) and passes `CUDA_VISIBLE_DEVICES` and `HOARDWYRM_BUILD` on. Claude Code hooks are in `.claude/hooks/`, project settings in `.claude/settings.json`.
 
 
 - Scripts live in `scripts/`; shared model/data code goes in a package once there is more than one consumer (don't create it prematurely).

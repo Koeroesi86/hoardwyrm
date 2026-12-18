@@ -488,7 +488,7 @@ data is **not republished** (user decision 2026-12-10).
 Next:
 1. (done) Small run: 732 of 1600 commits kept from four repositories, with long files cut to the changed regions
    ([github-scrape.md](github-scrape.md)).
-2. Scale up, import, and build the shards under a new `HOARDWYRM_BUILD`.
+2. (scraped: 58,046 commits from 213 repositories) Import and build the shards under a new `HOARDWYRM_BUILD`.
 3. Compare a fine-tune with and without the data before making it part of the pretraining mix.
 4. Linked issue and pull request text is not collected: a repository's license does not clearly cover it (needs a decision).
 

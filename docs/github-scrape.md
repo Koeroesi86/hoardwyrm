@@ -40,3 +40,28 @@ Conclusion: the collector works on real repositories, and cutting long files bro
 remaining ones exceed the limit on changed lines or on the diff and message alone, or their regions do not fit. A cut
 file is not compilable code; whether such samples help training as much as whole files is not measured. `ripgrep` shows
 that a dual license stated in an unrecognised file skips the whole repository.
+
+## Scaled-up run (same day)
+
+Commands (no token; candidates are the 100 most-starred repositories per language with at least 500 stars):
+
+    scripts/py.sh scripts/data-github.py discover --min-stars 500 --limit 100
+    scripts/py.sh scripts/data-github.py scan --max-minutes 240 --max-commits 1000
+
+324 candidates passed the license pre-filter (including the five of the first run), 248 were within `--max-repo-mb 500`,
+and all 248 were visited within the time limit. 26 were skipped for their license files.
+
+| language | repositories with kept commits | commits | million characters | median score |
+|---|---|---|---|---|
+| go | 65 | 20,062 | 213.6 | 0.65 |
+| python | 46 | 10,045 | 114.6 | 0.645 |
+| rust | 57 | 15,836 | 191.2 | 0.623 |
+| typescript | 45 | 12,103 | 132.9 | 0.633 |
+| total | 213 | 58,046 | 652.3 | |
+
+- Drops: no-code 58,492, ai-marked 22,405, too-many-files 15,697, bot 15,041, too-long 7,765, no-modified-source 7,749,
+  vague-message 6,974, bump 5,729, other-license-at-commit 2,327, formatting 1,099, too-large 668, revert 531,
+  generated 436, private-key 251, whitespace-only 183, too-small 88, file-license 67, others 108.
+- The records take 675 MB in `data/github/`. Counts are before `import`, which keeps at most 500 commits per repository
+  and drops duplicates, so the imported total will be lower.
+- The five repositories of the first run were not rescanned past their 400 commits unless new commits had been pushed.

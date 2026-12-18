@@ -168,6 +168,10 @@ Rules for a collector, our reading of the above:
 - One token, sequential requests, stop and wait when rate limited.
 - Drop commit author data and redact e-mail addresses; publish a removal contact and act on it.
 
+The collector is `scripts/data-github.py` (first run: [github-scrape.md](github-scrape.md)). It uses the API only to search and describe
+repositories and `git` to read them, sends a generic client name, and reads a token from `GITHUB_TOKEN` if set. The removal
+contact is the project's issue tracker.
+
 ## Added: framework, operations and database documentation (2026-12-10)
 
 Nine more entries in `SOURCES`, same importer and filters, train split only. Licenses were read from each repository's license file;

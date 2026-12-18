@@ -22,6 +22,12 @@ Instruction Tuning Code Large Language Models", 2023), revision `fc56fe33c030`. 
 license of its repository, and we keep only those on the allowlist above. The authors of those repositories wrote the code and
 the commit messages.
 
+## GitHub commit history
+
+Commit changes and messages collected from public repositories under their own licenses (`scripts/data-github.py`). Each
+repository is credited with its copyright notice and license in [docs/github-repos.md](docs/github-repos.md). Used for
+training only, not republished. Open an issue to have a repository removed.
+
 ## Documentation and coding fundamentals
 
 | repository | authors | licenses |

@@ -475,13 +475,22 @@ Check both before adding a source. We may redistribute it if:
 Record the answer in `docs/data-sources.md`. A source we may train on but not redistribute can still be used: leave its data
 out of our release, and publish the source, version and script that fetches it.
 
-**GitHub scraper (idea; not built):** collect permissively licensed repositories for training only. The collected data is
-**not republished** (user decision 2026-12-10).
-- Same license filter as everything else; a repository without a license is skipped.
-- Record repository, commit, path, license text, copyright notice and collection date, and credit the source in `CREDITS.md`
-  (a generated repository list if there are too many to name there).
-- Follow GitHub's terms and rate limits (`docs/data-sources.md`, "GitHub terms"), redact secrets and personal data, honour removal requests.
-- The collection script is published; the data is not.
+**GitHub commit scraper (`scripts/data-github.py`; built 2026-12-18, first small run in
+[github-scrape.md](github-scrape.md)):** collects commit changes and messages of permissively licensed repositories, for training only. The collected
+data is **not republished** (user decision 2026-12-10).
+- License: allowlisted license files read from the repository, with the same wording at each commit. Repositories are
+  credited in [github-repos.md](github-repos.md) and can be left out through [excluded-repos.txt](excluded-repos.txt).
+- Resumable: a repository whose head has not moved is skipped, and only commits not read before are scanned.
+- Quality: bot, AI-marked, bulk and uninformative commits are dropped, benchmark repositories and copies are kept out, and
+  each kept commit gets a score (tests, explanation, focus, size, stars). `import` takes the best first.
+- The score only chooses what is imported; training does not weight by it. It is a heuristic and has not been measured.
+
+Next:
+1. (done) Small run: 732 of 1600 commits kept from four repositories, with long files cut to the changed regions
+   ([github-scrape.md](github-scrape.md)).
+2. Scale up, import, and build the shards under a new `HOARDWYRM_BUILD`.
+3. Compare a fine-tune with and without the data before making it part of the pretraining mix.
+4. Linked issue and pull request text is not collected: a repository's license does not clearly cover it (needs a decision).
 
 **Other data we collect ourselves** is published openly, with the collection scripts:
 - Same license filter as everything else. Being publicly visible does not make code free to use: a repository without a license is skipped.
@@ -497,6 +506,7 @@ Current sources:
 | The Stack v1 dedup | allowed with conditions (dataset card, read 2026-12-10) | include its Terms of Use and require users to agree to them (so a gated download); follow each file's original license, including attribution; keep up with the latest version that applies removal requests |
 | documentation and fundamentals (`scripts/data-docs.py`) | the listed licenses allow it | ship each license text and copyright notice, credit CC BY authors, state our changes |
 | CommitPackFT (`scripts/data-commits.py`) | not settled: we train on it, and leave it out of a release until checked | publish the revision and the script; check removal requests and what notices each record needs |
+| GitHub commits (`scripts/data-github.py`) | not republished | publish the script; credit list in github-repos.md |
 | synthetic tasks (`scripts/data-synth.py`) | made from Stack files, so the Stack row applies | same as the Stack |
 | benchmarks | not part of the dataset | nothing; leave them out |
 | candidate datasets (NVIDIA, Cosmopedia and others) | not checked | check all four points before download |

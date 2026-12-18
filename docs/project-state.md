@@ -30,3 +30,4 @@ inference); it is open how a 3B core fits there (quantized frozen core, adapters
 5. Training script with curriculum and resume; smoke-test on a tiny dataset.
 6. Eval harness (per-language perplexity first, then pass@1 and long-context tests).
 7. Specialization script: continued pretraining per language plus vocab trimming.
+8. GitHub commit data (`scripts/data-github.py`, first small run in `docs/github-scrape.md`): the next steps in `docs/plan.md`, "Open datasets".

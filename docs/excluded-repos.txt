@@ -1,0 +1,2 @@
+# Repositories left out of GitHub collection: one owner/name or owner/* per line, # starts a comment.
+# Add with `scripts/py.sh scripts/data-github.py exclude <name>`, which also deletes what was already collected.

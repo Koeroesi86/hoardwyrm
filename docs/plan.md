@@ -14,7 +14,7 @@ Legend: **[you]** needs your action, **[me]** I can do it, **Done when** is the 
 | 1 Tokenizer | done (`docs/tokenizer.md`) |
 | 2 Data pipeline | filter, exact dedup, repo packing, tokenize and shard done; official docs and fundamentals imported (`docs/data-sources.md`, 0.04-0.17% of the data). The model-rated quality classifier is built and tested but has no ratings yet (`docs/quality.md`); the core run started without it |
 | 3 Training script | done (`docs/training.md`) |
-| 4 Core pretraining | running: `l-core` (`large` mixture, 3B tokens, 4k stage, step 32,652 of 89,493 evaluated); trained on code plus `--docs-share 0.01`, without `--quality-share` or annealing |
+| 4 Core pretraining | `l-core` finished (`large` mixture, 3B tokens, 89,493 steps); trained on code plus `--docs-share 0.01`, without `--quality-share`; `--anneal-share 0.6` was added on resume, for the last 15% of the steps (`docs/training.md`) |
 | 5 Eval harness | perplexity, FIM, retrieval and repo-level evals have run on the core; pass@1 run on the core for Python, TypeScript and Rust (near zero); KV-cache decoder measured (`docs/eval.md`) |
 | 6 Specialization | vocabulary trimming and the specialist schedule written, not run on real specialists |
 | 7 Export | bundle format, exporter and a completion CLI written and checked on CPU (`docs/export.md`); not measured on the GPU; no llama.cpp path, no quantization |
@@ -164,6 +164,30 @@ Idea: use a language model to rate a sample of the training files, then apply th
 - **Dataset discovery**: a model may suggest candidates and summarise dataset cards. License decisions stay with the rule-based `ALLOWED_LICENSES` allowlist plus a human check, and every dataset keeps its recorded source, version and filter.
 - **Gate**: needs the eval harness first (step 5). Order: harness, small labelled sample, classifier, then a short A/B run on filtered against unfiltered data. Without per-language perplexity and pass@1 there is no way to tell whether the filter helped or removed useful data.
 - Overlaps with the quality-scoring item under Optimizations and improvements; this is the concrete plan for it.
+
+## Opt-in sample collection and human rating (idea; not built, not committed)
+
+Judgement, not measured. Volume from volunteers would likely be tiny next to the pretrain (estimate), so the value is in
+ratings, evals and later fine-tuning rather than pretraining.
+
+Order:
+1. **Rate existing data.** Human ratings (keep or reject, or 1-5) on windows from the current shards, fed to the classifier in
+   `scripts/quality.py`.
+2. **Local-only Hermes plugin** on our own projects, built on its observer hooks, to see whether the samples are any good.
+   Each sample can be rated at capture, with whether its tests passed.
+3. **Sharing by others**, only if step 2 shows the samples are worth it.
+
+Requirements for any collection:
+- **No Claude output**, not even only the resulting code: Anthropic does not allow using outputs to train competing models,
+  or helping a third party do it
+  (<https://support.claude.com/en/articles/12326764-can-i-use-my-outputs-to-train-an-ai-model.md>, seen through search
+  results 2026-12-18; our reading, not legal advice). So no Claude Code plugin for samples, and no Claude as rater.
+- Check the model of every call (Hermes can run many, Claude included) and keep only those whose terms allow training and
+  publishing the output.
+- Opt-in per project, stored locally first, reviewed by the contributor before sending.
+- An explicit license grant from the contributor. Sessions can hold employer code, third-party files, secrets and personal
+  data: the license rules and redaction of "Open datasets" apply.
+- Record model, license and collection date per sample, and honour removal requests.
 
 ## Data-side quality improvements (before core training; not committed)
 

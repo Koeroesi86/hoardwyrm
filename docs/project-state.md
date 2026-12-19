@@ -8,6 +8,7 @@
 
 - `l-core-v2` (600M more tokens on `l-core`, `core-context`) finished and was evaluated on 2026-12-19: general measures about unchanged, retrieval far back in 32k and 128k windows weaker (`docs/eval.md`). Cause unknown; step 4 stays open.
 - A three-arm experiment on that (2026-12-19, `docs/eval.md`, "Retrieval experiment"): exercises in the training data raised the far-back gain at 32k from 0.13 to 1.7-1.8 nats; 6 global layers added little over 3. All arms, control included, lost about 0.034 held-back loss (limit 0.02, cause untested), so none passes the rule as written. `--wording trained` runs still to do.
+- Per-document data scoring exists (`scripts/score-data.py`, `docs/data-score.md`): on 200 documents two target samples rank-correlate 0.91 and share 65% of the top fifth with `--target-windows 256` (0.74 and 47.5% with the default 64); not yet validated against training, and nothing filters on it.
 
 ## Decision: laptop models are proofs of concept (user, 2026-12-11)
 

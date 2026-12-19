@@ -271,11 +271,13 @@ class Model(nn.Module):
             return fn(x)
         return checkpoint(fn, x, use_reentrant=False)
 
+    residualDtype = torch.bfloat16  # float32 for passes without autocast (scripts/score-data.py)
+
     def encode(self, ids, masks, expert=0):
         """Normalised hidden states (batch, positions, dModel)."""
         cfg = self.cfg
         cos, sin = buildRope(ids.shape[1], cfg.headDim, cfg.ropeBase, ids.device)
-        x = self.embed(ids).to(torch.bfloat16)  # bf16 residual stream halves checkpointed activations
+        x = self.embed(ids).to(self.residualDtype)  # bf16 residual stream halves checkpointed activations
         if self.cfg.offloadActivations and not x.requires_grad:
             x.requires_grad_(True)  # custom Function needs a grad-requiring input (frozen embeddings)
         for block in self.blocks:

@@ -48,13 +48,14 @@ from hoardwyrm.experts import coreState, expertState, loadExpertState, loadWeigh
 from hoardwyrm.loader import TrainSampler
 from hoardwyrm.model import PRESETS, Model, ModelConfig, buildMasks
 from hoardwyrm.parallel import Group
+from hoardwyrm.retrieval import windowPlanter
 from hoardwyrm.schedule import SCHEDULES, Stage, stageSteps
 from hoardwyrm.shard import OwnParams, shardModel
 
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_INTERRUPTED = 75
 # settings newer than some checkpoints, with the value those runs used
-ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False, "worldSize": 1, "shardModel": False}
+ADDED_SETTINGS = {"docsShare": 0.0, "qualityShare": 0.0, "annealShare": 0.0, "annealFrom": 0.85, "adapterRank": 0, "trainFinalNorm": False, "mtpHeads": 0, "mtpWeight": 0.2, "compileBlocks": False, "worldSize": 1, "shardModel": False, "retrievalShare": 0.0, "globalEvery": ModelConfig.globalEvery}
 ANNEAL_SETTINGS = ("annealShare", "annealFrom")  # may change on resume while annealing has not begun
 MIXTURE = {"ffnHidden": 1408, "expertFfn": 1408}  # the decided mixture recipe (CLAUDE.md)
 OWN_STATE = ("coreOptimizer", "expertOptimizers")  # differs between processes when the model is sharded
@@ -161,12 +162,12 @@ class ExpertBank:
 
 def runSettings(args: argparse.Namespace) -> dict:
     """Everything that decides what the run computes; a resume must match it."""
-    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare", "qualityShare", "annealShare", "annealFrom", "adapterRank", "trainFinalNorm", "mtpHeads", "mtpWeight", "compileBlocks", "worldSize", "shardModel")
+    names = ("schedule", "totalTokens", "seed", "languages", "weights", "lr", "optimizer", "languageBlock", "preset", "mixture", "ffnHidden", "expertFfn", "freezeCore", "initFrom", "docsShare", "qualityShare", "annealShare", "annealFrom", "adapterRank", "trainFinalNorm", "mtpHeads", "mtpWeight", "compileBlocks", "worldSize", "shardModel", "retrievalShare", "globalEvery")
     return {name: getattr(args, name) for name in names}
 
 
 def buildConfig(args: argparse.Namespace, nExperts: int) -> ModelConfig:
-    options = {name: getattr(args, name) for name in ("adapterRank", "mtpHeads", "mtpWeight", "compileBlocks")}
+    options = {name: getattr(args, name) for name in ("adapterRank", "mtpHeads", "mtpWeight", "compileBlocks", "globalEvery")}
     base = replace(ModelConfig(**PRESETS[args.preset]), **options)
     if not args.mixture:
         return replace(base, ffnHidden=args.ffnHidden or base.ffnHidden)
@@ -349,8 +350,9 @@ def prepareStage(run: Run, args: argparse.Namespace, index: int, totalSteps: int
     run.model.cfg = replace(run.model.cfg, offloadActivations=stage.offload, checkpointing=stage.checkpointing or args.shardModel)
     weights = dict(zip(args.languages, args.weights))
     minDocTokens = int(stage.seqLen * stage.minDocShare)
-    sampler = TrainSampler(args.data, weights, stage.seqLen, args.seed, minDocTokens, args.docsShare, args.qualityShare)
-    anneal = TrainSampler(args.data, weights, stage.seqLen, args.seed, minDocTokens, args.docsShare, args.annealShare) if args.annealShare else None
+    exercises = {"retrievalShare": args.retrievalShare, "plant": windowPlanter() if args.retrievalShare else None}
+    sampler = TrainSampler(args.data, weights, stage.seqLen, args.seed, minDocTokens, args.docsShare, args.qualityShare, **exercises)
+    anneal = TrainSampler(args.data, weights, stage.seqLen, args.seed, minDocTokens, args.docsShare, args.annealShare, **exercises) if args.annealShare else None
     return StageData(index, sampler, buildMasks(stage.seqLen, run.model.cfg.window, device), anneal, int(totalSteps * args.annealFrom))
 
 
@@ -484,6 +486,8 @@ def parseArgs() -> argparse.Namespace:
     parser.add_argument("--quality-share", dest="qualityShare", type=float, default=None, help="share of windows taken from starred repositories with tests (default: the schedule's, 0 for core)")
     parser.add_argument("--anneal-share", dest="annealShare", type=float, default=0.0, help="quality share for the end of the run (0: no change)")
     parser.add_argument("--anneal-from", dest="annealFrom", type=float, default=0.85, help="part of the steps after which --anneal-share applies")
+    parser.add_argument("--retrieval-share", dest="retrievalShare", type=float, default=0.0, help="share of windows that get far-back retrieval exercises (hoardwyrm/retrieval.py)")
+    parser.add_argument("--global-every", dest="globalEvery", type=int, default=ModelConfig.globalEvery, help="every Nth layer attends globally; the weights are the same for any N")
     parser.add_argument("--adapter-rank", dest="adapterRank", type=int, default=0, help="attention adapters in each expert, needs --mixture")
     parser.add_argument("--train-final-norm", dest="trainFinalNorm", action="store_true", help="with --freeze-core, also train the last norm")
     parser.add_argument("--mtp-heads", dest="mtpHeads", type=int, default=0, help="extra future tokens to predict in training (not yet probed)")
@@ -515,6 +519,10 @@ def parseArgs() -> argparse.Namespace:
     shares = (args.docsShare, args.qualityShare, args.annealShare)
     if min(shares) < 0 or args.docsShare + max(args.qualityShare, args.annealShare) > 1:
         raise SystemExit("shares must be at least 0, and --docs-share plus the quality or anneal share at most 1")
+    if not 0 <= args.retrievalShare <= 1:
+        raise SystemExit("--retrieval-share must be between 0 and 1")
+    if args.globalEvery < 1:
+        raise SystemExit("--global-every must be at least 1")
     if not 0 <= args.annealFrom <= 1:
         raise SystemExit("--anneal-from must be between 0 and 1")
     if args.adapterRank and not args.mixture:

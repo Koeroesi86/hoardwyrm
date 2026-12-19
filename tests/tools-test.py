@@ -109,7 +109,7 @@ class RetrievalTest(unittest.TestCase):
         self.encoder = FakeEncoder()
 
     def testEveryLanguageHasATemplateThatFillsInBothNameAndValue(self):
-        for language, template in self.script.TEMPLATES.items():
+        for language, template in self.script.EVAL_TEMPLATES.items():
             needle = self.script.render(template.needle, "LIMIT_ABCDE", "12345")
             query = self.script.render(template.query, "LIMIT_ABCDE")
             self.assertIn("LIMIT_ABCDE", needle, language)
@@ -119,7 +119,7 @@ class RetrievalTest(unittest.TestCase):
             self.assertNotIn("12345", query, language)
 
     def testCaseIsTheSameEveryTimeAndEndsWithItsValue(self):
-        template = self.script.TEMPLATES["python"]
+        template = self.script.EVAL_TEMPLATES["python"]
         first = self.script.makeCase(self.encoder, template, "python", 3)
         again = self.script.makeCase(self.encoder, template, "python", 3)
         other = self.script.makeCase(self.encoder, template, "python", 4)
@@ -130,7 +130,7 @@ class RetrievalTest(unittest.TestCase):
         self.assertIn(value.strip(), bytes(first.needle).decode())
 
     def testValueIsNotInTheQuery(self):
-        case = self.script.makeCase(self.encoder, self.script.TEMPLATES["rust"], "rust", 0)
+        case = self.script.makeCase(self.encoder, self.script.EVAL_TEMPLATES["rust"], "rust", 0)
         self.assertNotIn(bytes(case.value).decode().strip(), bytes(case.query).decode())
 
     def testSplitRefusesAValueThatMergesIntoTheQueryToken(self):

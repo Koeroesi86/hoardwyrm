@@ -121,6 +121,18 @@ class LoaderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rebuild the shards"):
             TrainSampler(self.root, {"go": 1}, seqLen=16, qualityShare=0.1)
 
+    def testRetrievalShareChangesOnlyTheDrawnWindows(self):
+        plain = self.sampler()
+        planted = TrainSampler(self.root, {"go": 1, "rust": 1}, seqLen=16, retrievalShare=0.5, plant=lambda tokens, language, rng: tokens * 0)
+        pairs = [(plain.sample(step)[1], planted.sample(step)[1]) for step in range(200)]
+        changed = [after for before, after in pairs if not np.array_equal(before, after)]
+        self.assertTrue(all(not after.any() for after in changed))
+        self.assertTrue(70 < len(changed) < 130)
+
+    def testRetrievalShareNeedsAPlanter(self):
+        with self.assertRaises(ValueError):
+            TrainSampler(self.root, {"go": 1}, seqLen=16, retrievalShare=0.5)
+
     def testEvalWindowsAreFixed(self):
         stream = LanguageStream(self.root / "go", "eval", seqLen=16)
         first, second = evalWindows(stream, 3), evalWindows(stream, 3)

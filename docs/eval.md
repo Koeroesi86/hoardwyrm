@@ -37,6 +37,9 @@ runs are comparable. Defaults: 10 cases, lengths 4096, 32768 and 131072, depths 
 Contexts longer than the model has been trained on are expected to fail, so use 4096 only until the 32k and 128k stages have run
 (`--lengths 4096`). Runtime and the memory of a 128k forward pass without training state are not measured yet.
 
+`--wording trained` asks with the wording of the training exercises (first one per language, `scripts/hoardwyrm/retrieval.py`)
+and the same unseen names; the default, `held-out`, is the wording above, which training never plants.
+
 ## Repository-level completion: `scripts/eval-repo.py`
 
 One line of a file of an eval repository (one task per repository, `data/packed`) is written back from the file's beginning, with
@@ -481,3 +484,76 @@ to 94%, rust 86% to 76% (50 tasks per row, so small differences are noise).
 Loss, line completion and use of nearby and repository context improved. Solving tasks did not move in a meaningful way, and the
 model cannot yet use facts far back in a 128k window. `l-core-v2` uses the `core-context` schedule (more 32k and 128k tokens)
 to test whether more practice helps.
+
+## `l-core-v2` finished, step 16,937 (2026-12-19)
+
+A further 600M tokens on the finished `l-core` with `--schedule core-context` (4k 360M, 32k 180M, 128k 60M tokens; `l-core`
+itself had 510M at 32k and 90M at 128k). Same commands and settings as for `l-core` above, 1000 MHz clock cap, trainer stopped,
+all ten evals exit 0 in 1 h 44 min. Script and logs: `results/core-v2-final/`; JSON: `results/*-20261219-*.json`.
+
+### Retrieval: worse far back
+
+The control loss (no hidden file) also fell, so compare the gain over the control (control minus loss, nats). Mean of the four
+languages, 10 cases each, computed from the tables in the logs:
+
+| length, run | depth 0 | 0.25 | 0.5 | 0.75 | 1 |
+|---|---:|---:|---:|---:|---:|
+| 32k `l-core` | 0.37 | 1.06 | 1.53 | 1.81 | 2.53 |
+| 32k `l-core-v2` | 0.11 | 0.43 | 0.93 | 1.49 | 2.31 |
+| 128k `l-core` | 0.00 | 0.00 | 0.04 | 0.34 | 2.54 |
+| 128k `l-core-v2` | 0.00 | 0.00 | 0.02 | 0.15 | 2.32 |
+
+The raw loss at 32k depth 0.5 and 0.75 rose in every language, although the control fell; at 128k depth 0.75
+it rose in all but Python. At 4k, Rust got
+worse (exact match 20-90% to 0-60% across depths); the other languages still use the fact at every depth.
+
+### Everything else: about the same
+
+| measure (go / python / rust / typescript) | `l-core` | `l-core-v2` |
+|---|---|---|
+| held-out loss, 4k | 0.964 / 1.282 / 0.886 / 1.105 | 0.951 / 1.275 / 0.895 / 1.090 |
+| held-out loss, 32k | 0.805 / 0.992 / 0.976 / 0.872 | 0.797 / 0.987 / 0.988 / 0.861 |
+| held-out loss, 128k (few windows) | 0.612 / 1.195 / 0.792 / 0.662 | 0.608 / 1.192 / 0.800 / 0.649 |
+| FIM exact match, % | 27.5 / 13.1 / 21.1 / 15.5 | 28.0 / 13.6 / 20.1 / 18.5 |
+| FIM line loss | 0.896 / 1.340 / 1.020 / 1.078 | 0.863 / 1.316 / 1.025 / 1.076 |
+| bug spotting with file, % | 94 / 86 / 76 / 94 | 92 / 90 / 86 / 96 |
+
+Repository-level completion is within 0.03 nats of `l-core`. pass@1 is unchanged (Python 0.0%, TypeScript 2.5%, Rust 1.9%).
+Output prediction still computes nothing beyond copying (copy 90% to 100%).
+
+### Conclusion
+
+More practice with this schedule did not teach far-back retrieval; it got weaker. Why is not known. Untested suspects: natural
+code rarely rewards looking far back, and only 3 of 12 layers are global.
+
+## Retrieval experiment (written and tested 2026-12-19, not run)
+
+Question: can the model learn to look far back in 32k if the training data demands it, and does it need more global layers?
+Each arm continues `l-core-v2` with 50M tokens at 32k (`--schedule retrieval`, learning rate 1e-4).
+
+| arm | exercises (`--retrieval-share`) | global layers | training time (estimate) |
+|---|---|---|---|
+| `retrieval-c` (control) | 0 | 3 of 12 | 2.2 h |
+| `retrieval-a` | 0.25 | 3 of 12 | 2.2 h |
+| `retrieval-b` | 0.25 | 6 of 12 (`--global-every 2`) | 2.8 h |
+
+```
+base="--preset large --mixture --docs-share 0.01 --data data/v2/shards --schedule retrieval --init-from checkpoints/l-core-v2/step-00016937.pt --resume"
+scripts/py.sh scripts/train.py --name retrieval-c $base
+scripts/py.sh scripts/train.py --name retrieval-a $base --retrieval-share 0.25
+scripts/py.sh scripts/train.py --name retrieval-b $base --retrieval-share 0.25 --global-every 2
+```
+
+Then, for each arm and for `l-core-v2`: `eval-retrieval.py --lengths 32768 --tasks 50`, once with each `--wording`, and
+`eval.py --seq-len 32768 --windows 16`.
+
+Fixed before running (the thresholds are choices, not derived): an arm succeeds if the held-out gain over the control at the
+farthest depth (depth 0; 0.11 nats for `l-core-v2` with 10 cases) is at least 1.0, and its ordinary held-back loss is at most
+0.02 worse than `l-core-v2`'s.
+
+- A succeeds: the data was the problem.
+- Only B succeeds: it needs more global layers.
+- C improves too: training at 32k only did it; judge A and B against C.
+- Neither: inconclusive. B's three switched layers have little time to adapt, so this is weak evidence against more layers.
+
+Success on planted exercises does not show that retrieval in real repositories got better, and nothing here tests 128k.

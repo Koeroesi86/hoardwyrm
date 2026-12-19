@@ -8,8 +8,11 @@ docsShare draws that share of the training windows from the documents of scripts
 fundamentals), marked in <shard>.docs.npy. qualityShare does the same for documents of well-kept repositories: QUALITY_MIN_STARS
 stars or more and at least one test file, from <shard>.signals.npy. Both default to 0.
 Windows from either pool can still run on into whatever follows a short document.
+retrievalShare passes that share of the windows through `plant` (hoardwyrm/retrieval.py), which puts far-back retrieval
+exercises into them. Its draws are separate, so the text of every window stays the one a run without exercises reads.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from itertools import accumulate
@@ -19,6 +22,7 @@ import numpy as np
 
 SIGNALS = np.dtype([("stars", np.int64), ("tests", bool), ("linked", bool)])  # per document, written by data-tokenize.py
 QUALITY_MIN_STARS = 10  # a guess; changing it or qualityMarks changes the windows of a run with a quality share
+PLANT_DRAW = 104_729  # keeps the random numbers of planting apart from those that pick the window
 
 
 @dataclass(frozen=True)
@@ -99,7 +103,10 @@ class LanguageStream:
 
 
 class TrainSampler:
-    def __init__(self, root: Path, weights: dict[str, float], seqLen: int, seed: int = 0, minDocTokens: int = 0, docsShare: float = 0.0, qualityShare: float = 0.0):
+    def __init__(self, root: Path, weights: dict[str, float], seqLen: int, seed: int = 0, minDocTokens: int = 0, docsShare: float = 0.0, qualityShare: float = 0.0, retrievalShare: float = 0.0, plant: Callable[[np.ndarray, str, np.random.Generator], np.ndarray] | None = None):
+        if retrievalShare and not plant:
+            raise ValueError("a retrieval share needs a planter")
+        self.retrievalShare, self.plant = retrievalShare, plant
         self.languages = sorted(weights)
         self.probabilities = np.array([weights[name] for name in self.languages], dtype=np.float64)
         self.probabilities /= self.probabilities.sum()
@@ -118,7 +125,13 @@ class TrainSampler:
         language = language or self.languages[int(rng.choice(len(self.languages), p=self.probabilities))]
         pool = self.drawPool(rng)
         stream = (self.poolStreams[pool] if pool else self.streams)[language]
-        return language, stream.window(int(rng.integers(0, stream.size)), rng)
+        return language, self.withExercises(stream.window(int(rng.integers(0, stream.size)), rng), language, step, row)
+
+    def withExercises(self, tokens: np.ndarray, language: str, step: int, row: int) -> np.ndarray:
+        if not self.retrievalShare:
+            return tokens
+        rng = np.random.default_rng([self.seed, step, row, PLANT_DRAW])
+        return self.plant(tokens, language, rng) if rng.random() < self.retrievalShare else tokens
 
     def drawPool(self, rng: np.random.Generator) -> str | None:
         """The pool this window comes from; None for all documents. No draw without shares, so those windows stay the same."""

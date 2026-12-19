@@ -32,6 +32,7 @@ EXTRAS = {  # the optional training features, checked with --extras
     "mtp": ["--mtp-heads", "2"],
     "compiled": ["--compile-blocks"],
     "adapters": [*MIXTURE, "--adapter-rank", "4"],
+    "retrieval": ["--retrieval-share", "0.5", "--global-every", "2"],
 }
 ANNEAL_ADDED_AT = 3  # annealing starts at step 6 of 12 with the "anneal" flags
 ANNEAL_TOO_LATE = 7

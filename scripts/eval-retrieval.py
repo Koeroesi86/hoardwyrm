@@ -36,6 +36,7 @@ import torch
 from hoardwyrm.encoding import Encoder, splitValue, tokenizerFor
 from hoardwyrm.generate import continuationScore, loadForInference, useLanguage
 from hoardwyrm.model import Model, buildMasks
+from hoardwyrm.retrieval import EVAL_TEMPLATES, TRAINING_TEMPLATES, VALUES, Template, randomName, render
 
 ROOT = Path(__file__).resolve().parent.parent
 POOL_CHARS_PER_TOKEN = 16  # eval text loaded per token of the longest context and task: code is about 4 characters a token, and long files are skipped
@@ -44,35 +45,9 @@ STOP_SHARE = 0.01  # stop adding files when less than this share of the budget i
 MAX_FILE_SHARE = 8  # files longer than 1/8 of the context are left out, so the text is many files, not one
 MIN_FILE_LIMIT = 2048  # ...but never below this many tokens, or short contexts would have no files to use
 NAME_PREFIXES = ("LIMIT", "BUDGET", "QUOTA", "SEED", "RETRIES", "CAPACITY", "TIMEOUT")
-VALUES = range(10_000, 100_000)
-
-
-@dataclass(frozen=True)
-class Template:
-    needlePath: str
-    needle: str  # {name} {value}
-    queryPath: str
-    query: str  # {name}; ends where the value starts
-
-
-# One entry per language: adding a language means adding its template here.
-TEMPLATES = {
-    "python": Template(
-        "constants.py", "{name} = {value}\n",
-        "test_constants.py", "from constants import {name}\n\n\ndef test_value():\n    assert {name} ==",
-    ),
-    "typescript": Template(
-        "constants.ts", "export const {name} = {value};\n",
-        "constants.test.ts", 'import { {name} } from "./constants";\n\nconsole.assert({name} ===',
-    ),
-    "go": Template(
-        "constants.go", "package main\n\nconst {name} = {value}\n",
-        "constants_test.go", 'package main\n\nimport "testing"\n\nfunc TestValue(t *testing.T) {\n\tif {name} !=',
-    ),
-    "rust": Template(
-        "constants.rs", "pub const {name}: u32 = {value};\n",
-        "tests.rs", "use crate::constants::{name};\n\n#[test]\nfn value() {\n    assert_eq!({name},",
-    ),
+WORDINGS = {
+    "held-out": EVAL_TEMPLATES,  # never trained on
+    "trained": {language: templates[0] for language, templates in TRAINING_TEMPLATES.items()},  # the training exercises' first wording
 }
 
 
@@ -83,15 +58,10 @@ class Case:
     value: list[int]  # the value's tokens
 
 
-def render(text: str, name: str, value: str = "") -> str:
-    """Fill {name} and {value} without touching the other braces of code."""
-    return text.replace("{name}", name).replace("{value}", value)
-
-
 def makeCase(encoder: Encoder, template: Template, language: str, index: int) -> Case | None:
     """The same case for every length and depth: its random name and value depend only on the language and the index."""
     rng = random.Random(zlib.crc32(f"{language}:{index}".encode()))
-    name = f"{rng.choice(NAME_PREFIXES)}_{''.join(rng.choices('ABCDEFGHIJKLMNOPQRSTUVWXYZ', k=5))}"
+    name = randomName(rng, NAME_PREFIXES)
     value = str(rng.choice(VALUES))
     split = splitValue(encoder, render(template.query, name), f" {value}")
     if split is None:
@@ -172,7 +142,7 @@ def evaluateLength(model: Model, encoder: Encoder, cases: list[Case], repos: lis
 def evaluate(model: Model, saved: dict, language: str, args: argparse.Namespace, device: torch.device) -> dict:
     useLanguage(model, saved, language)
     encoder = Encoder(language, tokenizerFor(args.checkpoint, saved))
-    cases = [case for case in (makeCase(encoder, TEMPLATES[language], language, index) for index in range(args.tasks)) if case]
+    cases = [case for case in (makeCase(encoder, WORDINGS[args.wording][language], language, index) for index in range(args.tasks)) if case]
     if not cases:
         raise SystemExit(f"no usable cases for {language}")
     repos = evalRepos(args.data / language, args.tasks * max(args.lengths) * POOL_CHARS_PER_TOKEN)
@@ -191,9 +161,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--data", type=Path, default=ROOT / "data" / "packed")
-    parser.add_argument("--languages", nargs="+", choices=TEMPLATES, default=list(TEMPLATES))
+    parser.add_argument("--languages", nargs="+", choices=EVAL_TEMPLATES, default=list(EVAL_TEMPLATES))
     parser.add_argument("--tasks", type=int, default=10, help="cases per language (each is run at every length and depth)")
     parser.add_argument("--lengths", type=int, nargs="+", default=[4096, 32768, 131072])
+    parser.add_argument("--wording", choices=WORDINGS, default="held-out", help="trained: the wording of the training exercises, with unseen names")
     parser.add_argument("--depths", type=float, nargs="+", default=[0.0, 0.25, 0.5, 0.75, 1.0])
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
@@ -212,7 +183,7 @@ def main() -> None:
         printTable(language, results[language], args.depths)
     output = args.output or ROOT / "results" / f"retrieval-{datetime.now():%Y%m%d-%H%M%S}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "tasks": args.tasks, "languages": results}, indent=2))
+    output.write_text(json.dumps({"checkpoint": str(args.checkpoint), "wording": args.wording, "tasks": args.tasks, "languages": results}, indent=2))
     print(f"\nWrote {output}")
 
 

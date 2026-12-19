@@ -80,6 +80,9 @@ On a cold compile cache, the first two-process run differed from later ones by r
 digit; after 6 steps up to 1e-2 in a few embedding weights). The two copies inside each run stayed identical. A single process
 did not show this. The cause was not investigated, so bit-exact resume is only shown with a warm cache.
 
+On 2026-12-19 the `mixture` case differed from one process by 3.28e-3 (limit 2e-3; 1.2e-7 above), with the same number on
+commit `9ea8c87` run from a copy. The resume cases passed. Cause not investigated.
+
 The sharded cases (two processes on one GPU over nccl, with `NCCL_MULTI_RANK_GPU_ENABLE=1`), dense, mixture, frozen core,
 and a mixture with offload, adapters and multi-token heads:
 
@@ -131,6 +134,15 @@ Share of train tokens per rule, measured on 1 in 200 repositories of `data/dedup
 Counting "at least two of the three" was rejected: it matched 50-80% of tokens, because a paired test is also a link.
 The signals are per repository and a window can run on into the next document. The threshold and the share are guesses.
 The eval split is not filtered, so perplexity on it may not show a gain.
+
+## Retrieval exercises and global layers
+
+`--retrieval-share 0.25` puts far-back retrieval exercises into that share of the windows (`scripts/hoardwyrm/retrieval.py`):
+eight constants, each defined in a small file in the first half and used with its value in the second, between the window's
+own files. The window keeps its length (the end of its text makes room), and the text each step reads is the same as without
+the option. Names and wording differ from those of the retrieval eval. `--global-every 2` makes every second layer global
+instead of every fourth; the weights have the same shapes, so `--init-from` takes a checkpoint of either. Both are saved with
+the run and must match on resume. The experiment that uses them is in `docs/eval.md` ("Retrieval experiment").
 
 ## Optional training features (benefit not measured)
 

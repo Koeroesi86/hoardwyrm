@@ -30,6 +30,8 @@ SCHEDULES = {
     "core-context": Schedule(600_000_000, (Stage(4096, 8, 0.60, checkpointing=False), Stage(32768, 1, 0.30, 0.25), Stage(131072, 1, 0.10, 0.25, True)), 1e-4),
     # one language, continued from a core checkpoint (--init-from); budget, rate and shares are guesses
     "specialist": Schedule(300_000_000, (Stage(4096, 8, 0.70, checkpointing=False), Stage(32768, 1, 0.25, 0.25), Stage(131072, 1, 0.05, 0.25, True)), 1e-4, 0.3),
+    # the far-back retrieval experiment: 32k only, from a finished core (--init-from); budget and rate are guesses
+    "retrieval": Schedule(50_000_000, (Stage(32768, 1, 1.0, 0.25),), 1e-4),
     "memory": Schedule(262_144, (Stage(131072, 1, 1.0, 0.25, True),)),  # two steps at 128k, to read the peak memory
     "smoke": Schedule(36_864, (Stage(1024, 2, 1 / 3, checkpointing=False), Stage(4096, 1, 2 / 3, 0.25))),
     # smoke with doubled accumulation: one process doing what two do with "smoke" (tests/distributed-check.py)

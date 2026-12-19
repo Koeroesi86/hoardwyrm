@@ -7,7 +7,7 @@
 - 128k fits comfortably for the `large` mixture after fused bf16 RMSNorm+RoPE and `--offload-activations`: 4.84 GiB reserved training everything, 4.09 training one expert (docs/probe-results.md run 8). Global layers cost compute not memory (3: 71 h per 1B tokens at 128k, 4: 81, 6: 110, 12: 189; run 9). Default stays 4-6 global layers pending a long-context eval. Tokenizer done (`tokenizer/`, `docs/tokenizer.md`; languages TypeScript, Python, Rust, Go, 12 spare language tags). Next: roadmap step 2 (data pipeline; full plan in `docs/plan.md`); source recommendation in `docs/data-sources.md` (Stack v1 dedup, needs the user's Hugging Face token and terms acceptance).
 
 - `l-core-v2` (600M more tokens on `l-core`, `core-context`) finished and was evaluated on 2026-12-19: general measures about unchanged, retrieval far back in 32k and 128k windows weaker (`docs/eval.md`). Cause unknown; step 4 stays open.
-- A three-arm experiment on that (retrieval exercises in training data, 3 or 6 global layers) is written and not run: `docs/eval.md`, "Retrieval experiment".
+- A three-arm experiment on that (2026-12-19, `docs/eval.md`, "Retrieval experiment"): exercises in the training data raised the far-back gain at 32k from 0.13 to 1.7-1.8 nats; 6 global layers added little over 3. All arms, control included, lost about 0.034 held-back loss (limit 0.02, cause untested), so none passes the rule as written. `--wording trained` runs still to do.
 
 ## Decision: laptop models are proofs of concept (user, 2026-12-11)
 

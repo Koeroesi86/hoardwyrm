@@ -526,7 +526,7 @@ Output prediction still computes nothing beyond copying (copy 90% to 100%).
 More practice with this schedule did not teach far-back retrieval; it got weaker. Why is not known. Untested suspects: natural
 code rarely rewards looking far back, and only 3 of 12 layers are global.
 
-## Retrieval experiment (written and tested 2026-12-19, not run)
+## Retrieval experiment (written and tested 2026-12-19, all three arms trained and evaluated the same day)
 
 Question: can the model learn to look far back in 32k if the training data demands it, and does it need more global layers?
 Each arm continues `l-core-v2` with 50M tokens at 32k (`--schedule retrieval`, learning rate 1e-4).
@@ -557,3 +557,22 @@ farthest depth (depth 0; 0.11 nats for `l-core-v2` with 10 cases) is at least 1.
 - Neither: inconclusive. B's three switched layers have little time to adapt, so this is weak evidence against more layers.
 
 Success on planted exercises does not show that retrieval in real repositories got better, and nothing here tests 128k.
+
+### Result (2026-12-19)
+
+Held-out wording, 32k, 50 cases per language. Gain is the loss without the hidden file minus the loss with it at depth 0, in nats
+(exact match at depth 0 in brackets). Held-back loss is `eval.py --seq-len 32768 --windows 16`.
+
+| model | python | typescript | go | rust | mean gain | held-back loss, mean (vs `l-core-v2`) |
+|---|---|---|---|---|---|---|
+| `l-core-v2` | 0.11 (0%) | 0.20 (0%) | 0.13 (0%) | 0.06 (0%) | 0.13 | 0.908 |
+| `retrieval-c` | 0.10 (0%) | 0.19 (0%) | 0.13 (0%) | 0.08 (0%) | 0.13 | 0.943 (+0.034) |
+| `retrieval-a` | 1.42 (34%) | 2.15 (50%) | 1.96 (48%) | 1.40 (14%) | 1.73 | 0.943 (+0.035) |
+| `retrieval-b` | 1.52 (50%) | 2.18 (50%) | 2.03 (46%) | 1.44 (20%) | 1.79 | 0.942 (+0.034) |
+
+- A and B pass the gain condition in every language and the control does not move: the exercises caused it, not the extra training.
+- Neither passes the loss condition (at most 0.02 worse than `l-core-v2`), so by the rule as written neither arm succeeds. The
+  control is just as much worse, so neither the exercises nor the global layers caused that; the cause is untested.
+- B is only 0.06 nats above A: these results give no reason to add global layers.
+- The `--wording trained` runs have not been run (left for later). This is about planted exercises only, at 32k.
+- The GPU clock cap was 1000 MHz at first, then raised and removed during the held-out runs.

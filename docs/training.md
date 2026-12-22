@@ -153,6 +153,7 @@ changes the model or its memory needs a probe run and the resume check before it
 |---|---|---|
 | `--schedule core-long` | the core curriculum over 6B tokens instead of 3B (about 8 days, estimate) | decide the budget before starting: it sets the learning rate curve |
 | `--schedule core-context` | 600M tokens at 4k (60%), 32k (30%), 128k (10%), peak rate 1e-4, for a further round from a finished core (`l-core-v2`) | resume check |
+| `--schedule core-retrieval` | 300M tokens at 4k (40%), then 128k (40%), then 32k (20%), peak rate 1e-4, from a finished core with `--retrieval-share` | smoke run below |
 | `--anneal-share 0.6 --anneal-from 0.85` | for the last part of the run, takes this share of windows from well-kept repositories | resume check `--extras` |
 | `--mtp-heads 2 --mtp-weight 0.2` | in training only, extra heads also predict later tokens | probe `--mtp-heads 2`, resume check `--extras` |
 | `--compile-blocks` | `torch.compile` on every block | probe `--compile-blocks`, resume check `--extras`, compare tokens/s |

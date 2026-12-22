@@ -576,3 +576,66 @@ Held-out wording, 32k, 50 cases per language. Gain is the loss without the hidde
 - B is only 0.06 nats above A: these results give no reason to add global layers.
 - The `--wording trained` runs have not been run (left for later). This is about planted exercises only, at 32k.
 - The GPU clock cap was 1000 MHz at first, then raised and removed during the held-out runs.
+
+### Full eval set on `retrieval-a` (2026-12-20)
+
+Same ten evals, commands and 1000 MHz clock cap as for `l-core-v2`, all exit 0 in 1 h 44 min. Script and logs:
+`results/retrieval-a-final/`; JSON: `results/*-20261220-*.json`.
+
+Retrieval gain over the control (nats, mean of the four languages, 10 cases each):
+
+| length, run | depth 0 | 0.25 | 0.5 | 0.75 | 1 |
+|---|---:|---:|---:|---:|---:|
+| 32k `l-core-v2` | 0.11 | 0.43 | 0.93 | 1.49 | 2.31 |
+| 32k `retrieval-a` | 1.57 | 2.05 | 2.11 | 2.11 | 2.23 |
+| 128k `l-core` | 0.00 | 0.00 | 0.04 | 0.34 | 2.54 |
+| 128k `l-core-v2` | 0.00 | 0.00 | 0.02 | 0.15 | 2.32 |
+| 128k `retrieval-a` | 0.01 | 0.00 | 0.03 | 0.76 | 2.22 |
+
+- 128k: exercises at 32k did not teach retrieval from the far half of a 128k window. Depth 0.75 improved over both earlier models.
+- 4k: exact match 80-100% in Python, TypeScript and Go at every depth, 40-70% in Rust.
+
+| measure (go / python / rust / typescript) | `l-core-v2` | `retrieval-a` |
+|---|---|---|
+| held-out loss, 4k | 0.951 / 1.275 / 0.895 / 1.090 | 0.983 / 1.300 / 0.923 / 1.149 |
+| held-out loss, 32k | 0.797 / 0.987 / 0.988 / 0.861 | 0.825 / 1.005 / 1.014 / 0.928 |
+| held-out loss, 128k (few windows) | 0.608 / 1.192 / 0.800 / 0.649 | 0.637 / 1.223 / 0.826 / 0.720 |
+| FIM exact match, % | 28.0 / 13.6 / 20.1 / 18.5 | 29.5 / 14.6 / 19.1 / 16.5 |
+| FIM line loss | 0.863 / 1.316 / 1.025 / 1.076 | 0.887 / 1.358 / 1.059 / 1.148 |
+| repo completion loss, 32k with repo context | 0.92 / 1.58 / 1.44 / 1.38 | 0.96 / 1.58 / 1.47 / 1.44 |
+| bug spotting with file, % | 92 / 90 / 86 / 96 | 94 / 88 / 80 / 98 |
+
+- Ordinary loss is worse at every length (mean 0.035-0.04), TypeScript most (0.06-0.07). The benefit of repository context
+  (loss without minus with) is unchanged, so the drop is in general prediction, not in using context.
+- pass@1: Python 0.0%, TypeScript 2.5%, Rust 1.3% (`l-core-v2`: 0.0, 2.5, 1.9).
+- Output prediction: copy fell from 100% to 78% exact; the other tasks still compute nothing.
+
+### Full eval set on `l-core-v3` (2026-12-22)
+
+`l-core-v3`: `l-core-v2` plus 300M tokens on the `core-retrieval` schedule (4k, then 128k, then 32k windows; 25% retrieval exercises in the last two). Same ten evals and commands as before, all exit 0 in 1 h 9 min. The GPU clock cap was **not applied** (`nvidia-smi` is not visible from the Flatpak shell), so speed is not comparable to earlier eval runs. Script and logs: `results/core-v3-final/`; JSON: `results/*-20261222-*.json`.
+
+Retrieval gain over the control (nats, mean of the four languages, 10 cases each):
+
+| length, run | depth 0 | 0.25 | 0.5 | 0.75 | 1 |
+|---|---:|---:|---:|---:|---:|
+| 32k `retrieval-a` | 1.57 | 2.05 | 2.11 | 2.11 | 2.23 |
+| 32k `l-core-v3` | 0.82 | 1.56 | 1.78 | 1.91 | 2.28 |
+| 128k `retrieval-a` | 0.01 | 0.00 | 0.03 | 0.76 | 2.22 |
+| 128k `l-core-v3` | 0.00 | 0.01 | 0.03 | 0.65 | 2.30 |
+
+Pass conditions, against `l-core-v2`:
+
+- 128k gain at depth 0.5 at least 0.5: **0.03, fails.** Training on 128k windows with exercises did not teach retrieval from the far part of the window (depth 0.75 gain 0.65, depths 0 to 0.5 about 0).
+- 32k gain at depth 0 at least 1.0: **0.82, fails** (v2: 0.11).
+- Held-out loss at most 0.02 worse (mean of languages): passes, it is better at every length.
+
+| measure (go / python / rust / typescript) | `l-core-v2` | `l-core-v3` |
+|---|---|---|
+| held-out loss, 4k (mean) | 0.951 / 1.275 / 0.895 / 1.090 (1.053) | 0.939 / 1.258 / 0.892 / 1.070 (1.040) |
+| held-out loss, 32k (mean) | 0.797 / 0.987 / 0.988 / 0.861 (0.908) | 0.780 / 0.967 / 0.989 / 0.841 (0.894) |
+| held-out loss, 128k (mean, few windows) | 0.608 / 1.192 / 0.800 / 0.649 (0.812) | 0.597 / 1.177 / 0.802 / 0.627 (0.801) |
+| FIM exact match, % | 28.0 / 13.6 / 20.1 / 18.5 | 29.0 / 13.6 / 19.6 / 17.5 |
+| bug spotting with file, % | 92 / 90 / 86 / 96 | 96 / 88 / 78 / 96 |
+
+- pass@1: Python 0.0%, TypeScript 1.9%, Rust 1.9% (`l-core-v2`: 0.0, 2.5, 1.9). Output prediction: copy 100%, the other tasks about 0-4%.
+- Part of the loss gain is probably the 300M extra tokens of training, not the exercises (untested).
